@@ -95,9 +95,12 @@ class DesktopFeaturesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             script = Path(directory) / "app.min.js"
             script.write_bytes(b"function canClick(e) { return false; }\nfunction close() {\n"
-                               b"if (Platform.is('webos') && typeof window.close == 'function') window.close();\n}")
+                               b"if (Platform.is('webos') && typeof window.close == 'function') window.close();\n}"
+                               b"\nfunction confirmed(a) { if (a.out) { out(); App.close(); } }")
             patched = lampa.adapted_script(script, script.stat().st_mtime_ns)
-        self.assertIn(b"window.__lumiBoxLampa && e && e.isTrusted", patched)
+        self.assertIn(b"lumiboxLampaWindow() && e && e.isTrusted", patched)
+        self.assertIn(b"if (a.out) {\n              if (lumiboxLampaExit()) return;", patched)
+        self.assertIn(b"sessionStorage.getItem('lumibox-tv')", patched)
         self.assertIn(b"fetch('/__lumibox/close'", patched)
         self.assertEqual(lampa.desktop_url("http://127.0.0.1:8765/"),
                          "http://127.0.0.1:8765/lumibox-tv/")
@@ -106,6 +109,10 @@ class DesktopFeaturesTests(unittest.TestCase):
         self.assertEqual(desktop.browser_instance("https://www.youtube.com/"), "www.youtube.com")
         self.assertEqual(lampa.desktop_url("https://example.test/"), "https://example.test/")
         with patch.object(lampa, "windows", return_value=iter(["0x01000001"])), \
+                patch.object(lampa.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="42")) as run:
+            self.assertTrue(lampa.close_active())
+            self.assertEqual(run.call_args.args[0], ["wmctrl", "-ic", "0x01000001"])
+        with patch.object(lampa, "windows", return_value=iter(["0x01000001", "0x01000002"])), \
                 patch.object(lampa.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="42")) as run:
             self.assertFalse(lampa.close_active())
             self.assertEqual(run.call_count, 1)

@@ -8,7 +8,7 @@ from pathlib import Path
 import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, Gdk, GLib, Pango
-from core import CONFIG, VERSION, load_settings, save_settings, browser_command, browser_profile, available, service_command, valid_url
+from core import ADBLOCK_PLUS_URL, CONFIG, VERSION, load_settings, save_settings, browser_command, browser_profile, available, service_command, valid_url
 import cursor
 import desktop
 import lampa
@@ -35,6 +35,11 @@ dialog button:hover, dialog button:focus { color: #ffffff; background-color: #28
 dialog button:disabled { color: #a6b6cc; background-color: #202c41; }
 button.tile.compact { padding: 4px; border-radius: 12px; }
 .shortcut-title { font-size: 19px; font-weight: 700; }
+.shortcut-mark { border-radius: 6px; min-width: 29px; min-height: 20px; padding: 2px; color: white; font-weight: 800; font-size: 12px; }
+.mark-youtube { background-color: #cc2028; }
+.mark-hdrezka { background-color: #9c4c16; }
+.state-up { color: #63e3a1; }
+.state-down { color: #ff777c; }
 entry { color: #eaf3ff; background: #222f45; }
 """
 class Launcher(Gtk.Window):
@@ -57,9 +62,13 @@ class Launcher(Gtk.Window):
         root.set_border_width(28)
         self.add(root)
         header = Gtk.Box(spacing=8)
-        brand = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
-        brand.pack_start(self.label("LumiBox", "hero"), False, False, 0)
-        brand.pack_start(self.label("Ваш домашний кинотеатр", "sub"), False, False, 0)
+        brand = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        title = self.label("LumiBox", "hero")
+        title.set_xalign(0)
+        version = self.label("v" + VERSION, "sub")
+        version.set_xalign(0)
+        brand.pack_start(title, False, False, 0)
+        brand.pack_start(version, False, False, 0)
         header.pack_start(brand, True, True, 0)
         self.clock = self.label("", "clock")
         self.vpn_button = Gtk.Button(label="VPN")
@@ -70,11 +79,27 @@ class Launcher(Gtk.Window):
         header.pack_end(self.vpn_button, False, False, 0)
         header.pack_end(self.clock, False, False, 0)
         root.pack_start(header, False, False, 0)
-        self.status = self.label("", "sub")
-        root.pack_start(self.status, False, False, 0)
-        self.wg_status = self.label("WireGuard · проверка…", "sub")
-        self.wg_status.set_ellipsize(Pango.EllipsizeMode.END)
-        root.pack_start(self.wg_status, False, False, 0)
+        self.indicators = {}
+        status = Gtk.Box(spacing=18)
+        for key, symbol, label in (
+            ("torrserver", "network-server-symbolic", "TorrServer"),
+            ("lampa", "video-display-symbolic", "Lampa"),
+            ("proxy", "network-transmit-receive-symbolic", "Прокси"),
+            ("wireguard", "network-vpn-symbolic", "WireGuard"),
+        ):
+            item = Gtk.Box(spacing=5)
+            icon = Gtk.Image.new_from_icon_name(symbol, Gtk.IconSize.MENU)
+            icon.set_pixel_size(18)
+            text = self.label(label, "sub")
+            text.set_ellipsize(Pango.EllipsizeMode.END)
+            text.set_max_width_chars(32)
+            item.pack_start(icon, False, False, 0)
+            item.pack_start(text, True, True, 0)
+            status.pack_start(item, key == "wireguard", False, 0)
+            self.indicators[key] = (icon, text)
+        self.wg_status = self.indicators["wireguard"][1]
+        self.indicator("wireguard", False, "WireGuard · проверка…")
+        root.pack_start(status, False, False, 0)
         grid = Gtk.Grid(column_homogeneous=True, row_homogeneous=True, column_spacing=15, row_spacing=15)
         root.pack_start(grid, True, True, 0)
         tiles = [
@@ -111,8 +136,9 @@ class Launcher(Gtk.Window):
                 browser = Gtk.Grid(column_homogeneous=True, row_homogeneous=True,
                                    column_spacing=7, row_spacing=7)
                 browser.attach(btn, 0, 0, 2, 1)
-                self.youtube = self.shortcut("YouTube", lambda: self.web("https://www.youtube.com/", True, "youtube"))
-                self.hdrezka = self.shortcut("HDRezka", self.open_hdrezka)
+                self.youtube = self.shortcut("YouTube", "▶", "youtube",
+                                             lambda: self.web("https://www.youtube.com/", True, "youtube"))
+                self.hdrezka = self.shortcut("HDRezka", "HD", "hdrezka", self.open_hdrezka)
                 browser.attach(self.youtube, 0, 1, 1, 1)
                 browser.attach(self.hdrezka, 1, 1, 1, 1)
                 grid.attach(browser, 1, 0, 1, 1)
@@ -133,11 +159,16 @@ class Launcher(Gtk.Window):
         l.get_style_context().add_class(style)
         return l
 
-    def shortcut(self, title, action):
+    def shortcut(self, title, symbol, brand, action):
         button = Gtk.Button()
         for style in ("tile", "compact"):
             button.get_style_context().add_class(style)
-        button.add(self.label(title, "shortcut-title"))
+        row = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        icon = self.label(symbol, "shortcut-mark")
+        icon.get_style_context().add_class("mark-" + brand)
+        row.pack_start(icon, False, False, 0)
+        row.pack_start(self.label(title, "shortcut-title"), False, False, 0)
+        button.add(row)
         button.connect("clicked", lambda _: action())
         return button
 
@@ -158,11 +189,21 @@ class Launcher(Gtk.Window):
             self.message(str(exc))
     def refresh(self):
         self.clock.set_text(time.strftime("%H:%M"))
-        self.status.set_text("TorrServer: " + ("в сети" if available(8090) else "нет соединения") +
-            "   •   Lampa: " + ("локальный сервер" if available(8765) else "внешний адрес / не запущена") +
-            "   •   Прокси браузера: " + ("включён" if self.settings["proxy"] and available(17890) else "прямой / не запущен"))
+        for key, title, port in (("torrserver", "TorrServer", 8090), ("lampa", "Lampa", 8765)):
+            active = available(port)
+            self.indicator(key, active, title, "в сети" if active else "локальная служба недоступна")
+        proxy = self.settings["proxy"] and available(17890)
+        self.indicator("proxy", proxy, "Прокси", "включён в браузере" if proxy else "прямое соединение")
         self.poll_wireguard()
         return True
+
+    def indicator(self, key, active, label, detail=""):
+        icon, text = self.indicators[key]
+        style = icon.get_style_context()
+        style.remove_class("state-down" if active else "state-up")
+        style.add_class("state-up" if active else "state-down")
+        text.set_text(label)
+        icon.get_parent().set_tooltip_text(label + (" · " + detail if detail else ""))
 
     def shutdown(self, _):
         if self.cursor:
@@ -287,7 +328,7 @@ class Launcher(Gtk.Window):
             state = "подключение…"
         else:
             state = "отключён"
-        self.wg_status.set_text("WireGuard · " + state)
+        self.indicator("wireguard", bool(active), "WireGuard · " + state)
         if self.wg_dialog_widgets:
             self.wg_dialog_widgets()
 
@@ -476,6 +517,16 @@ class Launcher(Gtk.Window):
                                  lambda window: any(desktop.browser_profile(window, profile) for profile in profiles))
         except (ValueError, RuntimeError) as e:
             self.message(str(e))
+
+    def adblock_plus(self):
+        proxy = self.settings["proxy"]
+        if proxy and not available(17890):
+            self.message("Для установки Adblock Plus в профиль прокси сначала запустите Mihomo.")
+            return
+        try:
+            self.run(browser_command(ADBLOCK_PLUS_URL, proxy))
+        except (ValueError, RuntimeError) as exc:
+            self.message(str(exc))
     def player(self):
         if shutil.which("vlc"):
             self.native("vlc", ["vlc"], ("vlc",), check_process=True)
@@ -642,6 +693,8 @@ class Launcher(Gtk.Window):
             d.response(Gtk.ResponseType.CLOSE)
 
         self.small(area, "Сохранить адреса", commit)
+        self.small(area, "Adblock Plus · открыть Chrome Web Store",
+                   lambda: (d.response(Gtk.ResponseType.CLOSE), self.adblock_plus()))
         self.small(area, "Сеть / Wi-Fi", lambda: self.native("network-editor", ["nm-connection-editor"],
                                                            ("nm-connection-editor",)))
         self.small(area, "Перезапустить TorrServer", lambda: self.action("torrserver", "restart"))

@@ -8,6 +8,7 @@ import re
 import subprocess
 from urllib.parse import urlsplit
 import desktop
+from core import VERSION
 
 
 PORT = 8765
@@ -46,7 +47,10 @@ def close_active():
     result = subprocess.run(["xdotool", "getactivewindow"], capture_output=True, text=True,
                             check=True, timeout=2)
     active = int(result.stdout.strip())
-    target = next((window for window in windows() if int(window, 16) == active), None)
+    candidates = list(windows())
+    target = next((window for window in candidates if int(window, 16) == active), None)
+    if target is None and len(candidates) == 1:
+        target = candidates[0]
     if target is None:
         return False
     subprocess.run(["wmctrl", "-ic", target], check=True, timeout=2)
@@ -58,35 +62,57 @@ def adapted_script(path, mtime):
     code = path.read_bytes()
     code = re.sub(
         rb"(function canClick\s*\(e\)\s*\{)",
-        lambda match: match[0] + b"\n    if (window.__lumiBoxLampa && e && e.isTrusted && e.button === 0) return true;",
+        lambda match: match[0] + b"\n    if (lumiboxLampaWindow() && e && e.isTrusted && e.button === 0) return true;",
         code, count=1,
     )
     signature = rb"(if\s*\(Platform\.is\(['\"]webos['\"]\)\s*&&\s*typeof window\.close[^\n]+?\)\s*window\.close\(\);?)"
-    close = (
-        b"if (window.__lumiBoxLampa) {\n"
-        b"      fetch('/__lumibox/close', {method:'POST', headers:{'X-LumiBox-Lampa':'1'}})"
-        b".then(function(r){if(!r.ok) window.close();}).catch(function(){window.close();});\n"
-        b"      return;\n"
-        b"    }\n    "
-    )
-    return re.sub(signature, lambda match: close + match[0], code, count=1)
+    code = re.sub(signature, lambda match: b"if (lumiboxLampaExit()) return;\n    " + match[0],
+                  code, count=1)
+    code = re.sub(rb"(if\s*\(a\.out\)\s*\{)(\s*out\(\);)",
+                  lambda match: match[1] + b"\n              if (lumiboxLampaExit()) return;" + match[2],
+                  code, count=1)
+    code = re.sub(rb"(var noout\s*=\s*)(Platform\.is\('browser'\)\s*\|\|\s*Platform\.desktop\(\))",
+                  lambda match: match[1] + b"!lumiboxLampaWindow() && (" + match[2] + b")",
+                  code, count=1)
+    return code + b"""
+
+function lumiboxLampaWindow() {
+  if (window.__lumiBoxLampa === true) return true;
+  try { return sessionStorage.getItem('lumibox-tv') === '1'; }
+  catch (_) { return false; }
+}
+
+function lumiboxLampaExit() {
+  if (!lumiboxLampaWindow()) return false;
+  fetch('/__lumibox/close', {
+    method: 'POST', mode: 'cors', keepalive: true, headers: {'X-LumiBox-Lampa': '1'}
+  }).then(function (response) {
+    if (!response.ok) window.close();
+  }).catch(function () { window.close(); });
+  return true;
+}
+"""
 
 
 class Handler(SimpleHTTPRequestHandler):
-    def tv_document(self):
+    def document(self, television):
         source = (Path(self.directory) / "index.html").read_bytes()
-        source = source.replace(b"'app.min.js?v='", b"'app.min.js?lumibox=1&v='", 1)
+        query = b"'app.min.js?lumibox=" + VERSION.encode("ascii") + b"&v='"
+        source = source.replace(b"'app.min.js?v='", query, 1)
+        if not television:
+            return source
         return re.sub(rb"<head(?:\s[^>]*)?>", lambda match: match[0] +
-                      b'<base href="/"><script>window.__lumiBoxLampa=true;</script>',
+                      b'<base href="/"><script>window.__lumiBoxLampa=true;'
+                      b'try {sessionStorage.setItem("lumibox-tv","1");}catch(_){}</script>',
                       source, flags=re.IGNORECASE, count=1)
 
     def send_head(self):
         path = urlsplit(self.path).path
-        if path not in (TV_PATH, "/app.min.js"):
+        if path not in (TV_PATH, "/", "/index.html", "/app.min.js"):
             return super().send_head()
         try:
-            if path == TV_PATH:
-                body = self.tv_document()
+            if path != "/app.min.js":
+                body = self.document(path == TV_PATH)
                 content_type = "text/html; charset=utf-8"
             else:
                 source = Path(self.directory) / "app.min.js"
