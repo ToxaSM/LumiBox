@@ -3,7 +3,7 @@ from base64 import b64encode
 from pathlib import Path
 from textwrap import wrap
 
-FILES = {"lampa": "lampa.png", "hdrezka": "hdrezka.jpg", "tmdb": "tmdb.svg"}
+FILES = {"lampa": "lampa.png", "hdrezka": "hdrezka.jpg", "tmdb": "tmdb.png"}
 
 
 def image_data(name):
