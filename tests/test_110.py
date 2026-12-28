@@ -18,10 +18,12 @@ from urllib.request import Request
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lumibox"))
 import core
+import app_updates
 import cursor
 import components
 import desktop
 import lampa
+import logos
 import mihomo
 import remote
 import updater
@@ -29,6 +31,28 @@ import wireguard
 
 
 class DesktopFeaturesTests(unittest.TestCase):
+    def test_windowed_web_apps_keep_decorations_and_lampa_stays_fullscreen(self):
+        youtube = core.browser_command("https://www.youtube.com/", app=True, browser="chromium",
+                                       window_size=(900, 600))
+        browser = core.browser_command("https://example.test/", browser="chromium", window_size=(900, 600))
+        fullscreen = core.browser_command("http://127.0.0.1:8765/", app=True, browser="chromium")
+        for args in (browser, youtube):
+            self.assertIn("--window-size=900,600", args)
+            self.assertNotIn("--start-fullscreen", args)
+            self.assertNotIn("--start-maximized", args)
+        self.assertIn("--new-window", browser)
+        self.assertIn("--start-fullscreen", fullscreen)
+
+    def test_component_version_comparison_and_apt_candidates(self):
+        self.assertIn("есть обновление", app_updates.describe_version("MatriX.153", "MatriX.153.1"))
+        self.assertIn("не требуется", app_updates.describe_version("v1.19.36", "v1.18.9"))
+        policy = "kodi:\n  Installed: 21.3-2\n  Candidate: 21.3-3\nvlc:\n  Installed: (none)\n"
+        with patch.object(app_updates, "command", return_value=policy), \
+                patch.object(app_updates.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            self.assertEqual(app_updates.apt_status(), [("Kodi", "21.3-2 · есть обновление до 21.3-3")])
+            run.assert_called_once_with(["dpkg", "--compare-versions", "21.3-3", "gt", "21.3-2"], timeout=5)
+
     def test_idle_cursor_hides_once_and_reappears_on_movement(self):
         pointer = Mock()
         pointer.position.side_effect = [(10, 10, 0), (10, 10, 0), (10, 10, 0), (11, 10, 0)]
@@ -205,7 +229,11 @@ class UpdaterTests(unittest.TestCase):
             first = package.build(output).read_bytes()
             second = package.build(output).read_bytes()
         self.assertEqual(first, second)
-        self.assertTrue(updater.REQUIRED <= updater.unpack(first, core.VERSION).keys())
+        payload = updater.unpack(first, core.VERSION)
+        self.assertTrue(updater.REQUIRED <= payload.keys())
+        namespace = {}
+        exec(payload["logo_assets.py"], namespace)
+        self.assertEqual(namespace["IMAGES"], {name: logos.image_data(name) for name in logos.FILES})
 
     def test_archive_rejects_symlink_and_parent_path(self):
         for name, kind in (("app.py", tarfile.SYMTYPE), ("../core.py", tarfile.REGTYPE)):
@@ -235,13 +263,36 @@ class UpdaterTests(unittest.TestCase):
             "id": 5, "name": updater.archive_name("1.2.0"), "size": len(data),
             "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
         }]}
-        with patch.object(updater, "read_token", return_value=""), \
+        with patch.object(updater, "read_token", return_value="test-token"), \
                 patch.object(updater, "load_settings", return_value=core.DEFAULTS), \
                 patch.object(updater, "fetch", side_effect=[json.dumps(manifest), b"X" * len(data)]), \
+                patch.object(updater, "save_status"), \
                 patch.object(updater, "install_payload") as install:
             with self.assertRaisesRegex(ValueError, "SHA-256"):
                 updater.update(apply=True)
             install.assert_not_called()
+
+    def test_badge_tracks_release_and_installed_update(self):
+        manifest = {"tag_name": "v1.2.0", "assets": [{
+            "id": 5, "name": updater.archive_name("1.2.0"), "size": 20,
+            "digest": "sha256:" + "a" * 64,
+        }]}
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(updater, "CONFIG", Path(directory)), \
+                patch.object(updater, "load_settings", return_value=core.DEFAULTS), \
+                patch.object(updater, "installed_version", return_value=core.VERSION) as installed, \
+                patch.object(updater, "read_token", return_value="test-token") as token, \
+                patch.object(updater, "fetch", return_value=json.dumps(manifest)) as fetch:
+            updater.update()
+            self.assertEqual(fetch.call_count, 1)
+            self.assertEqual(updater.status(), ("1.2.0", False))
+            installed.return_value = "1.2.0"
+            self.assertEqual(updater.status(), ("1.2.0", True))
+            with patch.object(updater, "VERSION", "1.2.0"):
+                self.assertIsNone(updater.status())
+            token.return_value = ""
+            updater.update(apply=True, automatic=True)
+            self.assertEqual(fetch.call_count, 1)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "uses Linux symlinks and flock")
     def test_activation_is_atomic_and_ignores_downgrade(self):

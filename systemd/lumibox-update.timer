@@ -2,8 +2,9 @@
 Description=Check for a stable LumiBox release daily
 
 [Timer]
+OnStartupSec=3min
 OnCalendar=daily
-RandomizedDelaySec=30min
+RandomizedDelaySec=4min
 Persistent=true
 
 [Install]

@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
-VERSION = "1.1.4"
+VERSION = "1.1.6"
 ADBLOCK_PLUS_URL = "https://chromewebstore.google.com/detail/adblock-plus-free-ad-bloc/cfhdojbkjhnklbpkdaibdccddilifddb"
 HOME = Path.home()
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "lumibox"
@@ -73,7 +73,7 @@ def browser_profile(proxy=False):
     return DATA / ("browser-proxy" if proxy else "browser-direct")
 
 
-def browser_command(url, proxy=False, app=False, browser=None):
+def browser_command(url, proxy=False, app=False, browser=None, window_size=None):
     if not valid_url(url):
         raise ValueError("Разрешены только HTTP/HTTPS адреса.")
     browser = browser or next((p for x in ("chromium", "chromium-browser", "google-chrome-stable", "google-chrome") if (p := shutil.which(x))), None)
@@ -82,13 +82,25 @@ def browser_command(url, proxy=False, app=False, browser=None):
     # Separate direct/proxied sessions prevent Chromium reusing a process with different flags.
     profile = browser_profile(proxy)
     args = [browser, "--user-data-dir=" + str(profile), "--no-first-run",
-            "--no-default-browser-check", "--start-maximized"]
+            "--no-default-browser-check"]
+    if window_size:
+        width, height = window_size
+        args.append(f"--window-size={width},{height}")
+    else:
+        args.append("--start-maximized")
     if proxy:
         args += ["--proxy-server=http://127.0.0.1:17890",
                  "--proxy-bypass-list=localhost;127.0.0.1;[::1]"]
     else:
         args += ["--no-proxy-server"]
-    return args + (["--app=" + url, "--start-fullscreen"] if app else [url])
+    if app:
+        args.append("--app=" + url)
+        if not window_size:
+            args.append("--start-fullscreen")
+        return args
+    if window_size:
+        args.append("--new-window")
+    return args + [url]
 
 def service_command(key, verb):
     if key not in SERVICES or verb not in ("start", "stop", "restart", "is-active", "enable", "disable"):

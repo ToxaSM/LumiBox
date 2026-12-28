@@ -18,15 +18,17 @@ import mihomo
 
 BIN = DATA / "bin"
 UNITS = Path(os.environ.get("XDG_CONFIG_HOME", Path.home()/".config")) / "systemd/user"
+UPSTREAM = {"mihomo": "MetaCubeX/mihomo", "torrserver": "YouROK/TorrServer"}
+LAMPA_REPO = "https://github.com/yumata/lampa.git"
 
 def run(args, **kw):
     return subprocess.run(args, check=True, **kw)
 
-def get(url):
-    return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "LumiBox/"+VERSION}), timeout=90)
+def get(url, timeout=90):
+    return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "LumiBox/"+VERSION}), timeout=timeout)
 
-def release(repo):
-    with get("https://api.github.com/repos/"+repo+"/releases/latest") as response:
+def release(repo, timeout=90):
+    with get("https://api.github.com/repos/"+repo+"/releases/latest", timeout) as response:
         return json.load(response)
 
 def select_asset(assets, component):
@@ -43,7 +45,7 @@ def download_binary(component, reuse_installed=False):
     if reuse_installed and target.is_file() and os.access(target, os.X_OK):
         print("Используется установленный бинарник", component)
         return
-    repo = {"mihomo":"MetaCubeX/mihomo","torrserver":"YouROK/TorrServer"}[component]
+    repo = UPSTREAM[component]
     rel = release(repo)
     asset = select_asset(rel["assets"], component)
     url = asset["browser_download_url"]
@@ -111,7 +113,7 @@ def install_lampa():
     if target.exists():
         print("Lampa уже установлена. Для обновления вручную проверьте upstream и выполните git -C", target, "pull --ff-only")
     else:
-        run(["git","clone","--depth","1","https://github.com/yumata/lampa.git",str(target)])
+        run(["git","clone","--depth","1",LAMPA_REPO,str(target)])
     if not (target/"index.html").is_file(): raise RuntimeError("В upstream не найден index.html")
     unit("lampa", [Path.home() / ".local/bin/lumibox-components", "serve-lampa"], target)
     activate("lampa")
@@ -214,7 +216,7 @@ def main():
     p=sub.add_parser("proxy-config"); p.add_argument("path")
     sub.add_parser("prepare-vpn")
     sub.add_parser("serve-lampa")
-    for command in ("status", "check-update", "update", "update-token", "auto-update"):
+    for command in ("status", "check-update", "update", "update-token", "auto-update", "auto-update-run"):
         p = sub.add_parser(command)
         if command == "auto-update":
             p.add_argument("state", choices=("on", "off"))
@@ -237,15 +239,25 @@ def main():
     elif a.cmd == "serve-lampa":
         from lampa import serve
         serve(DATA / "web/lampa")
-    elif a.cmd == "update-token": updater.set_token()
+    elif a.cmd == "update-token":
+        if updater.set_token():
+            if (CONFIG / updater.DISABLED_NAME).exists():
+                updater.update()
+            else:
+                run(["systemctl", "--user", "enable", "--now", "lumibox-update.timer"])
+                run(["systemctl", "--user", "start", "--no-block", "lumibox-update.service"])
     elif a.cmd == "auto-update":
         if a.state == "on":
-            if not updater.read_token():
-                raise RuntimeError("Для приватного LumiBox сначала выполните update-token.")
             run(["systemctl", "--user", "enable", "--now", "lumibox-update.timer"])
+            (CONFIG / updater.DISABLED_NAME).unlink(missing_ok=True)
+            run(["systemctl", "--user", "start", "--no-block", "lumibox-update.service"])
         else:
+            CONFIG.mkdir(mode=0o700, parents=True, exist_ok=True)
+            (CONFIG / updater.DISABLED_NAME).touch(mode=0o600)
             run(["systemctl", "--user", "disable", "--now", "lumibox-update.timer"])
-    else: updater.update(apply=a.cmd == "update")
+    else:
+        automatic = a.cmd == "auto-update-run"
+        updater.update(apply=automatic or a.cmd == "update", automatic=automatic)
 if __name__=="__main__":
     try: main()
     except Exception as e:

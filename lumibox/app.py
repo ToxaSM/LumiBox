@@ -3,17 +3,20 @@
 import shutil
 import subprocess
 import threading
-import time
+from datetime import datetime
+import os
 from pathlib import Path
 import gi
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk, Gdk, GLib, Pango
+from gi.repository import Gtk, Gdk, GdkPixbuf, GLib, Pango
 from core import ADBLOCK_PLUS_URL, CONFIG, VERSION, load_settings, save_settings, browser_command, browser_profile, available, service_command, valid_url
 import cursor
 import desktop
 import lampa
+import logos
 import mihomo
 import remote
+import updater
 import wireguard
 
 CSS = b"""
@@ -37,9 +40,9 @@ button.tile.compact { padding: 4px; border-radius: 12px; }
 .shortcut-title { font-size: 19px; font-weight: 700; }
 .shortcut-mark { border-radius: 6px; min-width: 29px; min-height: 20px; padding: 2px; color: white; font-weight: 800; font-size: 12px; }
 .mark-youtube { background-color: #cc2028; }
-.mark-hdrezka { background-color: #9c4c16; }
 .state-up { color: #63e3a1; }
 .state-down { color: #ff777c; }
+button.update-badge { background-image: none; background-color: #41361c; color: #ffd675; padding: 2px 6px; border-radius: 6px; }
 entry { color: #eaf3ff; background: #222f45; }
 """
 class Launcher(Gtk.Window):
@@ -49,6 +52,8 @@ class Launcher(Gtk.Window):
         self.settings = load_settings()
         self.buttons = []
         self.apps = desktop.Applications()
+        self.app_updates_active = False
+        self.restart_requested = False
         self.cursor = cursor.for_desktop()
         self.cursor_timer = GLib.timeout_add(200, self.cursor.poll) if self.cursor else None
         self.remote = None
@@ -68,16 +73,31 @@ class Launcher(Gtk.Window):
         version = self.label("v" + VERSION, "sub")
         version.set_xalign(0)
         brand.pack_start(title, False, False, 0)
-        brand.pack_start(version, False, False, 0)
+        version_row = Gtk.Box(spacing=6)
+        version_row.pack_start(version, False, False, 0)
+        self.update_badge = Gtk.Button(no_show_all=True, valign=Gtk.Align.CENTER)
+        self.update_badge.get_style_context().add_class("update-badge")
+        update_icon = Gtk.Image.new_from_icon_name("software-update-available-symbolic", Gtk.IconSize.MENU)
+        self.update_badge.set_image(update_icon)
+        self.update_badge.set_always_show_image(True)
+        update_icon.show()
+        self.update_badge.connect("clicked", lambda _: self.update_dialog())
+        version_row.pack_start(self.update_badge, False, False, 0)
+        brand.pack_start(version_row, False, False, 0)
         header.pack_start(brand, True, True, 0)
         self.clock = self.label("", "clock")
+        self.date = self.label("", "sub")
+        time_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, valign=Gtk.Align.CENTER)
+        for label in (self.clock, self.date):
+            label.set_xalign(1)
+            time_box.pack_start(label, False, False, 0)
         self.vpn_button = Gtk.Button(label="VPN")
         self.vpn_button.get_style_context().add_class("small")
         self.vpn_button.set_tooltip_text("Выбор сервера Mihomo")
         self.vpn_button.connect("clicked", lambda _: self.vpn_dialog())
         self.vpn_button.set_valign(Gtk.Align.CENTER)
         header.pack_end(self.vpn_button, False, False, 0)
-        header.pack_end(self.clock, False, False, 0)
+        header.pack_end(time_box, False, False, 0)
         root.pack_start(header, False, False, 0)
         self.indicators = {}
         status = Gtk.Box(spacing=18)
@@ -123,8 +143,11 @@ class Launcher(Gtk.Window):
             b = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             b.set_valign(Gtk.Align.CENTER)
             b.set_halign(Gtk.Align.CENTER)
-            image = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.DIALOG)
-            image.set_pixel_size(26 if i == 1 else 46)
+            if i == 0:
+                image = self.logo("lampa", 54)
+            else:
+                image = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.DIALOG)
+                image.set_pixel_size(26 if i == 1 else 46)
             b.pack_start(image, False, False, 0)
             b.pack_start(self.label(title, "tile-title"), False, False, 0)
             if i != 1:
@@ -164,13 +187,27 @@ class Launcher(Gtk.Window):
         for style in ("tile", "compact"):
             button.get_style_context().add_class(style)
         row = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
-        icon = self.label(symbol, "shortcut-mark")
-        icon.get_style_context().add_class("mark-" + brand)
+        if brand == "hdrezka":
+            icon = self.logo(brand, 32)
+        else:
+            icon = self.label(symbol, "shortcut-mark")
+            icon.get_style_context().add_class("mark-" + brand)
         row.pack_start(icon, False, False, 0)
         row.pack_start(self.label(title, "shortcut-title"), False, False, 0)
         button.add(row)
         button.connect("clicked", lambda _: action())
         return button
+
+    @staticmethod
+    def logo(brand, pixels):
+        loader = GdkPixbuf.PixbufLoader()
+        loader.connect("size-prepared", lambda decoder, width, height: decoder.set_size(
+            max(1, round(width * pixels / max(width, height))),
+            max(1, round(height * pixels / max(width, height))),
+        ))
+        loader.write(logos.image_data(brand))
+        loader.close()
+        return Gtk.Image.new_from_pixbuf(loader.get_pixbuf())
 
     def open_hdrezka(self):
         if self.settings["hdrezka_url"]:
@@ -188,7 +225,20 @@ class Launcher(Gtk.Window):
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             self.message(str(exc))
     def refresh(self):
-        self.clock.set_text(time.strftime("%H:%M"))
+        now = datetime.now()
+        weekdays = ("Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье")
+        self.clock.set_text(f"{now:%H:%M}")
+        self.date.set_text(f"{weekdays[now.weekday()]}, {now:%d.%m.%Y}")
+        state = updater.status()
+        if state:
+            newest, ready = state
+            tip = (f"LumiBox {newest} установлен · требуется перезапуск" if ready else
+                   f"Доступно обновление LumiBox {newest}")
+            self.update_badge.get_accessible().set_name(tip)
+            self.update_badge.set_tooltip_text(tip)
+            self.update_badge.show()
+        else:
+            self.update_badge.hide()
         for key, title, port in (("torrserver", "TorrServer", 8090), ("lampa", "Lampa", 8765)):
             active = available(port)
             self.indicator(key, active, title, "в сети" if active else "локальная служба недоступна")
@@ -445,12 +495,14 @@ class Launcher(Gtk.Window):
             if name == "Home":
                 self.buttons[0].grab_focus()
                 return True
-            if focus in (self.vpn_button, self.youtube, self.hdrezka):
+            if focus in (self.update_badge, self.vpn_button, self.youtube, self.hdrezka):
                 if name in ("Return", "KP_Enter"):
                     focus.clicked()
                 else:
                     neighbors = {
-                        self.vpn_button: {"Down": self.buttons[2]},
+                        self.update_badge: {"Right": self.vpn_button, "Down": self.buttons[0]},
+                        self.vpn_button: {"Down": self.buttons[2], "Left": self.update_badge
+                                          if self.update_badge.get_visible() else self.vpn_button},
                         self.youtube: {"Left": self.buttons[0], "Right": self.hdrezka,
                                        "Up": self.buttons[1], "Down": self.buttons[4]},
                         self.hdrezka: {"Left": self.youtube, "Right": self.buttons[2],
@@ -463,7 +515,8 @@ class Launcher(Gtk.Window):
                 self.buttons[i].clicked()
                 return True
             if name == "Up" and i < 3:
-                self.vpn_button.grab_focus()
+                target = self.update_badge if i == 0 and self.update_badge.get_visible() else self.vpn_button
+                target.grab_focus()
                 return True
             if (name, i) in (("Down", 1), ("Up", 4)):
                 self.youtube.grab_focus()
@@ -488,9 +541,9 @@ class Launcher(Gtk.Window):
         self.application(key, args, lambda window: desktop.app_window(window, classes),
                          classes if check_process else ())
 
-    def application(self, key, args, match, processes=()):
+    def application(self, key, args, match, processes=(), windowed=False):
         try:
-            self.apps.launch(key, args, match, processes)
+            self.apps.launch(key, args, match, processes, windowed)
         except OSError as exc:
             self.message("Не удалось запустить: " + str(exc))
 
@@ -507,16 +560,25 @@ class Launcher(Gtk.Window):
             self.message("Прокси выбран, но Mihomo не запущен. Включите службу или выберите прямое соединение.")
             return
         try:
-            command = browser_command(url, proxy, app)
+            windowed = key in ("browser", "youtube", "hdrezka")
+            command = browser_command(url, proxy, app, window_size=self.browser_size() if windowed else None)
             if app:
                 instance = desktop.browser_instance(url)
-                self.application(key, command, lambda window: window.instance == instance)
+                self.application(key, command, lambda window: window.instance == instance, windowed=windowed)
             else:
                 profiles = (browser_profile(False), browser_profile(True))
                 self.application("browser", command,
-                                 lambda window: any(desktop.browser_profile(window, profile) for profile in profiles))
+                                 lambda window: any(desktop.browser_profile(window, profile) for profile in profiles),
+                                 windowed=True)
         except (ValueError, RuntimeError) as e:
             self.message(str(e))
+
+    def browser_size(self):
+        monitor = self.get_display().get_monitor_at_window(self.get_window())
+        if monitor is None:
+            return 950, 590
+        screen = monitor.get_workarea()
+        return min(1200, round(screen.width * 0.84)), min(740, round(screen.height * 0.82))
 
     def adblock_plus(self):
         proxy = self.settings["proxy"]
@@ -698,9 +760,11 @@ class Launcher(Gtk.Window):
         self.small(area, "Сеть / Wi-Fi", lambda: self.native("network-editor", ["nm-connection-editor"],
                                                            ("nm-connection-editor",)))
         self.small(area, "Перезапустить TorrServer", lambda: self.action("torrserver", "restart"))
-        self.small(area, "Обновление компонентов / диагностика",
+        self.small(area, "Проверить обновления приложений", self.app_updates_dialog)
+        self.small(area, "Диагностика компонентов",
                    lambda: self.terminal("diagnostics", "LumiBox · Диагностика", "status"))
-        self.small(area, "Обновление LumiBox", self.update_dialog)
+        self.small(area, "Обновление LumiBox", lambda: (d.response(Gtk.ResponseType.CLOSE),
+                                                       GLib.idle_add(self.update_dialog)))
         self.small(area, "RustDesk (если установлен)", lambda: self.native("rustdesk", ["rustdesk"], ("rustdesk",)))
         self.small(area, "Рабочий стол Linux", lambda: (d.response(Gtk.ResponseType.CLOSE), self.iconify()))
         d.show_all()
@@ -708,8 +772,62 @@ class Launcher(Gtk.Window):
             fields[focus_url].grab_focus()
         d.run()
         d.destroy()
+
+    def app_updates_dialog(self):
+        from app_updates import check
+
+        if self.app_updates_active:
+            self.message("Проверка обновлений приложений уже выполняется.")
+            return
+        self.app_updates_active = True
+        d, area = self.dialog("Обновления приложений")
+        d.set_default_size(710, 415)
+        info = self.label("Проверяю GitHub и индекс APT…", "sub")
+        info.set_xalign(0)
+        info.set_line_wrap(True)
+        area.pack_start(info, False, False, 0)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vscrollbar_policy=Gtk.PolicyType.AUTOMATIC)
+        table = Gtk.Grid(row_spacing=10, column_spacing=18)
+        scroll.add(table)
+        area.pack_start(scroll, True, True, 0)
+        closed = False
+
+        def display(rows):
+            self.app_updates_active = False
+            if closed:
+                return
+            for index, (name, value) in enumerate(rows):
+                title = self.label(name, "sub")
+                title.set_xalign(0)
+                detail = self.label(value, "sub")
+                detail.set_xalign(0)
+                detail.set_line_wrap(True)
+                detail.set_hexpand(True)
+                table.attach(title, 0, index, 1, 1)
+                table.attach(detail, 1, index, 1, 1)
+            info.set_text("Версии системных пакетов взяты из локального индекса APT.")
+            table.show_all()
+
+        def worker():
+            GLib.idle_add(display, check())
+
+        d.show_all()
+        threading.Thread(target=worker, daemon=True).start()
+        d.run()
+        closed = True
+        d.destroy()
+
     def update_dialog(self):
         d, area = self.dialog("Обновление LumiBox")
+        state = updater.status()
+        if state:
+            newest, ready = state
+            area.pack_start(self.label(
+                f"Версия {newest} установлена. Перезапустите LumiBox." if ready else f"Доступна версия {newest}.",
+                "sub",
+            ), False, False, 0)
+            if ready:
+                self.small(area, "Перезапустить LumiBox", lambda: d.response(Gtk.ResponseType.APPLY))
         for label, args in (
             ("Сохранить токен GitHub для релизов", ["update-token"]),
             ("Проверить обновления", ["check-update"]),
@@ -719,8 +837,11 @@ class Launcher(Gtk.Window):
         ):
             self.small(area, label, lambda a=args, title=label: self.terminal("-".join(a), "LumiBox · " + title, *a))
         d.show_all()
-        d.run()
+        result = d.run()
         d.destroy()
+        if result == Gtk.ResponseType.APPLY:
+            self.restart_requested = True
+            self.destroy()
     def power(self):
         d, area = self.dialog("Питание")
         def confirm(verb, label):
@@ -745,8 +866,11 @@ def main():
         css = Gtk.CssProvider()
         css.load_from_data(CSS)
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-        Launcher()
+        launcher = Launcher()
         Gtk.main()
+    if launcher.restart_requested:
+        command = str(Path.home() / ".local/bin/lumibox")
+        os.execv(command, [command])
 
 
 if __name__ == "__main__":

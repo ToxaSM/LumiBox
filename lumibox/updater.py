@@ -20,8 +20,11 @@ from core import CONFIG, DATA, DEFAULTS, VERSION, load_settings
 MAX_ASSET = 4 * 1024 * 1024
 MAX_PAYLOAD = 2 * 1024 * 1024
 REQUIRED = {"app.py", "components.py", "core.py", "updater.py", "remote.py",
-            "remote.html", "wireguard.py", "lampa.py", "mihomo.py", "cursor.py"}
+            "remote.html", "wireguard.py", "lampa.py", "mihomo.py", "cursor.py",
+            "app_updates.py", "logos.py", "logo_assets.py"}
 TOKEN_NAME = "github-release-token"
+STATUS_NAME = "update-status.json"
+DISABLED_NAME = "auto-update.disabled"
 ASSET_HOSTS = {"release-assets.githubusercontent.com", "objects.githubusercontent.com",
                "github-releases.githubusercontent.com"}
 
@@ -35,6 +38,39 @@ def version(value):
 
 def archive_name(value):
     return f"LumiBox-{value}-Linux-x64.tar.gz"
+
+
+def status():
+    """Return a version and whether restarting is enough to use it."""
+    installed = installed_version()
+    if version(installed) > version(VERSION):
+        return installed, True
+    try:
+        raw = json.loads((CONFIG / STATUS_NAME).read_text(encoding="utf-8"))
+        repo = load_settings()["release_repo"] or DEFAULTS["release_repo"]
+        newest = raw["latest"]
+        if raw["repo"].lower() == repo.lower() and version(newest) > version(VERSION):
+            return newest, False
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
+
+
+def save_status(repo, newest):
+    CONFIG.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".update-", dir=CONFIG) as directory:
+        stage = Path(directory) / "status.json"
+        stage.write_text(json.dumps({"repo": repo, "latest": newest}), encoding="utf-8")
+        stage.replace(CONFIG / STATUS_NAME)
+
+
+def installed_version():
+    try:
+        installed = os.readlink(DATA / "app/current").split("_", 1)[0].removeprefix("v")
+        version(installed)
+    except (OSError, ValueError):
+        return VERSION
+    return installed
 
 
 class ReleaseRedirect(HTTPRedirectHandler):
@@ -75,8 +111,9 @@ def set_token():
     path = CONFIG / TOKEN_NAME
     if not value:
         path.unlink(missing_ok=True)
+        (CONFIG / STATUS_NAME).unlink(missing_ok=True)
         print("Токен удалён.")
-        return
+        return False
     if not re.fullmatch(r"github_pat_[A-Za-z0-9_]{20,250}", value):
         raise ValueError("Ожидается fine-grained personal access token GitHub.")
     CONFIG.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -89,6 +126,7 @@ def set_token():
         finally:
             temporary.unlink(missing_ok=True)
     print("Токен сохранён.")
+    return True
 
 
 def read_token():
@@ -152,8 +190,7 @@ def install_payload(payload, release_version, only_newer=False):
         fcntl.flock(lock, fcntl.LOCK_EX)
         current = app / "current"
         if only_newer and current.is_symlink():
-            active_version = os.readlink(current).split("_", 1)[0].removeprefix("v")
-            if version(release_version) <= version(active_version):
+            if version(release_version) <= version(installed_version()):
                 return False
         with tempfile.TemporaryDirectory(prefix=".install-", dir=app) as directory:
             stage = Path(directory)
@@ -180,11 +217,17 @@ def install_payload(payload, release_version, only_newer=False):
     return True
 
 
-def update(apply=False):
+def update(apply=False, automatic=False):
     repo = load_settings()["release_repo"] or DEFAULTS["release_repo"]
     if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repo) or repo.split("/")[1] in (".", ".."):
         raise ValueError("Некорректный адрес репозитория обновлений.")
+    if automatic and (CONFIG / DISABLED_NAME).exists():
+        return
     token = read_token()
+    if not token and repo.lower() == DEFAULTS["release_repo"].lower():
+        if automatic:
+            return
+        raise RuntimeError("В настройках обновления сохраните токен для приватного репозитория GitHub.")
     if token and repo.lower() != DEFAULTS["release_repo"].lower():
         raise ValueError("Токен выпусков LumiBox разрешён только для " + DEFAULTS["release_repo"] + ".")
     path = f"/repos/{repo}/releases"
@@ -193,8 +236,10 @@ def update(apply=False):
     if latest.get("draft") or latest.get("prerelease") or not tag.startswith("v"):
         raise ValueError("GitHub не вернул стабильный релиз LumiBox.")
     release_version = tag[1:]
-    print(f"Установлено {VERSION}, доступно {release_version}.", flush=True)
-    if version(release_version) <= version(VERSION) or not apply:
+    current = installed_version()
+    print(f"Установлено {current}, последний релиз {release_version}.", flush=True)
+    if version(release_version) <= version(current):
+        save_status(repo, release_version)
         return
     assets = [asset for asset in latest["assets"] if asset.get("name") == archive_name(release_version)]
     if len(assets) != 1:
@@ -204,6 +249,9 @@ def update(apply=False):
     if (not re.fullmatch(r"sha256:[0-9a-f]{64}", digest) or type(asset.get("id")) is not int
             or type(asset.get("size")) is not int or not 0 < asset["size"] <= MAX_ASSET):
         raise ValueError("У файла релиза отсутствует проверяемая контрольная сумма или размер.")
+    save_status(repo, release_version)
+    if not apply:
+        return
     data = fetch(f"{path}/assets/{asset['id']}", token, "application/octet-stream", MAX_ASSET)
     if len(data) != asset["size"] or "sha256:" + hashlib.sha256(data).hexdigest() != digest:
         raise ValueError("Размер или SHA-256 архива не совпадает с данными GitHub.")
@@ -212,6 +260,11 @@ def update(apply=False):
 
 
 if __name__ == "__main__":
+    from logos import packed_module
+
     source = Path(__file__).parent
-    install_payload({path.name: path.read_bytes()
-                     for pattern in ("*.py", "*.html") for path in source.glob(pattern)}, VERSION)
+    payload = {path.name: path.read_bytes()
+               for pattern in ("*.py", "*.html") for path in source.glob(pattern)}
+    if "logo_assets.py" not in payload:
+        payload["logo_assets.py"] = packed_module()
+    install_payload(payload, VERSION)

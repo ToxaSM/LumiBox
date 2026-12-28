@@ -3,7 +3,7 @@ Description=Install a verified LumiBox release
 
 [Service]
 Type=oneshot
-ExecStart="%h/.local/bin/lumibox-components" update
+ExecStart="%h/.local/bin/lumibox-components" auto-update-run
 NoNewPrivileges=yes
 UMask=0077
 Nice=10

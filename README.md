@@ -1,4 +1,4 @@
-# LumiBox 1.1.4
+# LumiBox 1.1.6
 
 Телевизионная оболочка GTK3 для Linux Mint 22.3 Xfce (x86-64). Целевой компьютер — Mac mini A1347 2010 года с Core 2 Duo, 4 ГБ ОЗУ и HDD. Медиаслужбы, веб-пульт и обновление работают в пользовательской сессии. WireGuard обслуживает системный NetworkManager.
 
@@ -7,9 +7,9 @@
 Скачайте архив и файл SHA-256 из [релиза](https://github.com/ToxaSM/LumiBox/releases/latest) после входа в GitHub. Проверьте сумму, распакуйте архив и запустите установку от обычного пользователя.
 
 ```bash
-sha256sum -c LumiBox-1.1.4-Linux-x64.tar.gz.sha256
-tar -xzf LumiBox-1.1.4-Linux-x64.tar.gz
-cd LumiBox-1.1.4
+sha256sum -c LumiBox-1.1.6-Linux-x64.tar.gz.sha256
+tar -xzf LumiBox-1.1.6-Linux-x64.tar.gz
+cd LumiBox-1.1.6
 ./install.sh --components
 ```
 
@@ -45,6 +45,8 @@ cd LumiBox-1.1.4
 Пока LumiBox работает в сеансе Xfce/X11, указатель скрывается через 5 секунд без движения мыши и снова появляется при её движении.
 
 В шапке показываются версия оболочки и состояние служб. Зелёная иконка означает активную службу или подключение. Красная означает, что служба или подключение недоступно либо отключено.
+
+День недели и дата показаны под часами. Браузер, YouTube и HDRezka открываются в окнах с заголовком и кнопкой закрытия.
 
 В **Настройки → Adblock Plus** открывается официальная страница расширения в Chrome Web Store. Нажмите **Установить** и подтвердите разрешения в Chromium. Если пользуетесь обоими профилями LumiBox, повторите установку с включённым и выключенным переключателем прокси.
 
@@ -121,19 +123,20 @@ lsusb
 
 ### Автообновление из приватного репозитория
 
-Создайте [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new) с владельцем **ToxaSM**, доступом только к **LumiBox** и правом **Contents → Read-only**. В меню **Настройки → Обновление LumiBox** сохраните токен и включите ежедневную проверку. Эквивалентные команды:
+Создайте [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new) с владельцем **ToxaSM**, доступом только к **LumiBox** и правом **Contents → Read-only**. В меню **Настройки → Обновление LumiBox** сохраните токен. LumiBox проверяет стабильные релизы после добавления токена, при входе в сеанс и ежедневно. При появлении нового выпуска рядом с версией появляется значок. Он открывает меню обновления.
 
 ```bash
 ~/.local/bin/lumibox-components update-token
 ~/.local/bin/lumibox-components check-update
-~/.local/bin/lumibox-components auto-update on
 ```
 
-Токен хранится в `~/.config/lumibox/github-release-token` с правами 600 (или в `$XDG_CONFIG_HOME/lumibox`). При смене токена повторите `update-token`. Пустой ввод удаляет сохранённый токен. Команда `update` устанавливает релиз по запросу, `auto-update off` отключает таймер. Журнал доступен через `journalctl --user -u lumibox-update.service`.
+Токен хранится в `~/.config/lumibox/github-release-token` с правами 600 (или в `$XDG_CONFIG_HOME/lumibox`). При смене токена повторите `update-token`. Пустой ввод удаляет сохранённый токен. Команда `update` устанавливает релиз по запросу, `auto-update off` отключает таймер, `auto-update on` включает его снова. Журнал доступен через `journalctl --user -u lumibox-update.service`. После загрузки обновления значок предлагает перезапустить оболочку в удобный момент.
 
 Обновлятор сверяет размер и SHA-256 из GitHub API, проверяет архив и атомарно переключает код на новую версию. Новая версия используется при следующем запуске. Для обновления зависимостей ОС запустите установщик из релиза. Для обновления upstream используйте `lumibox-components install torrserver` или `install mihomo`. После замены бинарника Mihomo перезапустите его службу.
 
 ### Сборка и выпуск
+
+Кнопка **Настройки → Проверить обновления приложений** сравнивает версии TorrServer и Mihomo с релизами GitHub, локальную Lampa с веткой по умолчанию и установленные системные приложения с локальным индексом APT. Для получения свежих кандидатов APT сначала обновите списки пакетов в Менеджере обновлений Mint.
 
 GitHub Actions запускает тесты и сохраняет архив с SHA-256 на push в `main`, pull request и при создании тега. Тег `vX.Y.Z`, совпадающий с `VERSION` в `lumibox/core.py`, публикует релиз после проверок. Из `main` релиз также можно выпустить вручную через **Actions → Test, build and release LumiBox → Run workflow → publish**. Локальная сборка: `python3 scripts/package.py`.
 

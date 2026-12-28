@@ -60,11 +60,15 @@ class Applications:
     def __init__(self):
         self.pending = {}
 
-    def existing(self, key, match, processes=()):
+    def existing(self, key, match, processes=(), windowed=False):
         try:
             for window in windows():
-                if match(window) and subprocess.run(
-                        ["wmctrl", "-ia", window.id], timeout=2, check=False).returncode == 0:
+                if not match(window):
+                    continue
+                if windowed:
+                    subprocess.run(["wmctrl", "-ir", window.id, "-b", "remove,fullscreen"],
+                                   timeout=2, check=False)
+                if subprocess.run(["wmctrl", "-ia", window.id], timeout=2, check=False).returncode == 0:
                     self.pending.pop(key, None)
                     return True
         except (OSError, subprocess.SubprocessError):
@@ -78,6 +82,6 @@ class Applications:
         except (OSError, subprocess.SubprocessError):
             return False
 
-    def launch(self, key, args, match, processes=()):
-        if not self.existing(key, match, processes):
+    def launch(self, key, args, match, processes=(), windowed=False):
+        if not self.existing(key, match, processes, windowed):
             self.pending[key] = (subprocess.Popen(args, start_new_session=True), time.monotonic())

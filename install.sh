@@ -36,6 +36,9 @@ for name in lumibox lumibox-components lumibox-home; do
  chmod 755 "$launcher"
  mv -f "$launcher" "$HOME/.local/bin/$name"
 done
+if [[ ! -f "$config/lumibox/auto-update.disabled" ]]; then
+ systemctl --user enable --now lumibox-update.timer || echo "Таймер обновления будет доступен после входа в сеанс Xfce."
+fi
 desktop="$HOME/.local/share/applications/lumibox.desktop"
 cat > "$desktop" <<EOF
 [Desktop Entry]
