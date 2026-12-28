@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
-VERSION = "1.1.6"
+VERSION = "1.1.7"
 ADBLOCK_PLUS_URL = "https://chromewebstore.google.com/detail/adblock-plus-free-ad-bloc/cfhdojbkjhnklbpkdaibdccddilifddb"
 HOME = Path.home()
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "lumibox"
@@ -20,6 +20,8 @@ DEFAULTS = {
     "release_repo": "ToxaSM/LumiBox",
     "wireguard_uuid": "",
     "remote_interface": "",
+    "low_power": True,
+    "cinema_region": "",
 }
 SERVICES = {"torrserver": "lumibox-torrserver.service",
             "lampa": "lumibox-lampa.service",
@@ -73,7 +75,7 @@ def browser_profile(proxy=False):
     return DATA / ("browser-proxy" if proxy else "browser-direct")
 
 
-def browser_command(url, proxy=False, app=False, browser=None, window_size=None):
+def browser_command(url, proxy=False, app=False, browser=None, window_size=None, low_power=False):
     if not valid_url(url):
         raise ValueError("Разрешены только HTTP/HTTPS адреса.")
     browser = browser or next((p for x in ("chromium", "chromium-browser", "google-chrome-stable", "google-chrome") if (p := shutil.which(x))), None)
@@ -83,6 +85,8 @@ def browser_command(url, proxy=False, app=False, browser=None, window_size=None)
     profile = browser_profile(proxy)
     args = [browser, "--user-data-dir=" + str(profile), "--no-first-run",
             "--no-default-browser-check"]
+    if low_power:
+        args.append("--disable-background-mode")
     if window_size:
         width, height = window_size
         args.append(f"--window-size={width},{height}")

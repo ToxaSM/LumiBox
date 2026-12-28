@@ -21,7 +21,7 @@ MAX_ASSET = 4 * 1024 * 1024
 MAX_PAYLOAD = 2 * 1024 * 1024
 REQUIRED = {"app.py", "components.py", "core.py", "updater.py", "remote.py",
             "remote.html", "wireguard.py", "lampa.py", "mihomo.py", "cursor.py",
-            "app_updates.py", "logos.py", "logo_assets.py"}
+            "app_updates.py", "logos.py", "logo_assets.py", "cinema.py", "cinema_view.py", "diagnostics.py"}
 TOKEN_NAME = "github-release-token"
 STATUS_NAME = "update-status.json"
 DISABLED_NAME = "auto-update.disabled"

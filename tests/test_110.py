@@ -1,4 +1,7 @@
 import hashlib
+from datetime import date
+from functools import partial
+from http.server import ThreadingHTTPServer
 import http.client
 import importlib.util
 import ipaddress
@@ -21,6 +24,7 @@ import core
 import app_updates
 import cursor
 import components
+import cinema
 import desktop
 import lampa
 import logos
@@ -31,6 +35,61 @@ import wireguard
 
 
 class DesktopFeaturesTests(unittest.TestCase):
+    def test_cinema_filters_and_uses_cached_results_if_offline(self):
+        providers = []
+        from urllib.parse import parse_qs, urlsplit
+        query = parse_qs(urlsplit(cinema.release_query("digital", "GB", date(2026, 12, 28))).query)
+        self.assertEqual(query["with_release_type"], ["4"])
+        self.assertEqual(query["region"], ["GB"])
+        self.assertEqual(query["release_date.gte"], ["2026-11-30"])
+        fixture = {"results": [
+            {"id": 45, "title": "Премьера", "poster_path": "/Poster123.jpg"},
+            {"id": 78, "title": "Второй фильм", "poster_path": "../not-a-poster.jpg"},
+        ]}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def read(url, limit, token=""):
+                providers.append((url, bool(token)))
+                if url.startswith("https://image.tmdb.org"):
+                    return b"\xff\xd8example"
+                return json.dumps(fixture).encode()
+            with patch.object(cinema, "CACHE", root / "cache"), \
+                    patch.object(cinema, "TOKEN_FILE", root / "token"), \
+                    patch.object(cinema, "read_url", side_effect=read):
+                cinema.set_token("fake-catalog-token-for-test")
+                catalog, message = cinema.refresh("GB")
+                self.assertEqual(message, "")
+                self.assertEqual(catalog["cinema"][1].poster, "")
+                self.assertTrue(cinema.poster_file(catalog["digital"][0]).exists())
+                self.assertTrue(any("image.tmdb.org" in url and not auth for url, auth in providers))
+                with patch.object(cinema, "read_url", side_effect=OSError("offline")):
+                    same, message = cinema.refresh("GB", force=True)
+                    self.assertEqual(same, catalog)
+                    self.assertIn("сохранённый", message)
+
+    def test_movie_handoff_only_serves_the_in_app_request_once(self):
+        from threading import Thread
+
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(lampa, "MOVIE_REQUEST", Path(directory) / "movie"):
+                lampa.queue_movie(814)
+                server = ThreadingHTTPServer(("127.0.0.1", 0), partial(lampa.Handler, directory=directory))
+                worker = Thread(target=server.serve_forever, daemon=True)
+                worker.start()
+                try:
+                    def get(headers):
+                        with closing(http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)) as client:
+                            client.request("GET", lampa.MOVIE_PATH, headers=headers)
+                            result = client.getresponse()
+                            return result.status, result.read()
+                    self.assertEqual(get({})[0], 403)
+                    headers = {"Sec-Fetch-Site": "same-origin", "X-LumiBox-Lampa": "1"}
+                    self.assertEqual(get(headers), (200, b"814"))
+                    self.assertEqual(get(headers), (204, b""))
+                finally:
+                    server.shutdown()
+                    server.server_close()
+
     def test_windowed_web_apps_keep_decorations_and_lampa_stays_fullscreen(self):
         youtube = core.browser_command("https://www.youtube.com/", app=True, browser="chromium",
                                        window_size=(900, 600))
@@ -42,6 +101,9 @@ class DesktopFeaturesTests(unittest.TestCase):
             self.assertNotIn("--start-maximized", args)
         self.assertIn("--new-window", browser)
         self.assertIn("--start-fullscreen", fullscreen)
+        lite = core.browser_command("https://example.test/", browser="chromium", low_power=True)
+        self.assertIn("--disable-background-mode", lite)
+        self.assertNotIn("--disable-gpu", lite)
 
     def test_component_version_comparison_and_apt_candidates(self):
         self.assertIn("есть обновление", app_updates.describe_version("MatriX.153", "MatriX.153.1"))

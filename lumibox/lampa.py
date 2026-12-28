@@ -4,17 +4,22 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from http.client import HTTPConnection, HTTPException
 from io import BytesIO
 from pathlib import Path
+import os
 import re
 import subprocess
-from urllib.parse import urlsplit
+import threading
+from urllib.parse import parse_qsl, urlencode, urlsplit
 import desktop
-from core import VERSION
+from core import DATA, VERSION
+from cinema import atomic_write
 
 
 PORT = 8765
 TV_PATH = "/lumibox-tv/"
 HOSTS = {"127.0.0.1", "localhost"}
 CLOSE_PATH = "/__lumibox/close"
+MOVIE_PATH = "/__lumibox/movie"
+MOVIE_REQUEST = DATA / "lampa-movie"
 
 
 def desktop_url(url):
@@ -25,17 +30,49 @@ def desktop_url(url):
     return url
 
 
-def desktop_available(url):
+def desktop_available(url, movies=False):
     endpoint = urlsplit(url)
     connection = HTTPConnection(endpoint.hostname, endpoint.port, timeout=0.5)
     try:
         connection.request("HEAD", TV_PATH)
         response = connection.getresponse()
-        return response.status == 200 and response.getheader("X-LumiBox-TV") == "1"
+        return (response.status == 200 and response.getheader("X-LumiBox-TV") == "1"
+                and (not movies or response.getheader("X-LumiBox-Movies") == "1"))
     except (OSError, HTTPException):
         return False
     finally:
         connection.close()
+
+
+def movie_url(url, movie_id):
+    endpoint = urlsplit(url)
+    query = dict(parse_qsl(endpoint.query))
+    query.update(card=str(movie_id), media="movie", source="tmdb")
+    return endpoint._replace(query=urlencode(query)).geturl()
+
+
+def queue_movie(movie_id):
+    if type(movie_id) is not int or not 1 <= movie_id < 10**12:
+        raise ValueError("Некорректный номер фильма.")
+    atomic_write(MOVIE_REQUEST, str(movie_id).encode("ascii"))
+
+
+def take_movie():
+    import time
+
+    claimed = MOVIE_REQUEST.with_name(f".lampa-movie-{threading.get_ident()}")
+    try:
+        MOVIE_REQUEST.replace(claimed)
+        with claimed.open(encoding="ascii") as stream:
+            if time.time() - os.fstat(stream.fileno()).st_mtime < 180:
+                value = stream.read(13)
+                if re.fullmatch(r"[1-9][0-9]{0,11}", value):
+                    return value.encode("ascii")
+    except (OSError, UnicodeError):
+        pass
+    finally:
+        claimed.unlink(missing_ok=True)
+    return b""
 
 
 def windows():
@@ -91,6 +128,27 @@ function lumiboxLampaExit() {
   }).catch(function () { window.close(); });
   return true;
 }
+
+if (lumiboxLampaWindow()) {
+  let readingMovie = false;
+  const openRequestedMovie = async () => {
+    if (readingMovie || document.hidden || !window.appready || !window.Lampa) return;
+    readingMovie = true;
+    try {
+      const response = await fetch('/__lumibox/movie', {headers: {'X-LumiBox-Lampa': '1'}, cache: 'no-store'});
+      const id = response.ok ? Number(await response.text()) : 0;
+      if (Number.isSafeInteger(id) && id > 0) {
+        Lampa.Activity.push({
+          component: 'full', id, method: 'movie', source: 'tmdb',
+          card: {id, source: 'tmdb', media_type: 'movie'}
+        });
+      }
+    } catch (_) {
+    } finally { readingMovie = false; }
+  };
+  window.setInterval(openRequestedMovie, 2500);
+  document.addEventListener('visibilitychange', openRequestedMovie);
+}
 """
 
 
@@ -108,6 +166,19 @@ class Handler(SimpleHTTPRequestHandler):
 
     def send_head(self):
         path = urlsplit(self.path).path
+        if path == MOVIE_PATH:
+            host = self.headers.get("Host", "")
+            if (self.command != "GET" or host not in {f"{name}:{self.server.server_port}" for name in HOSTS}
+                    or self.headers.get("Sec-Fetch-Site") != "same-origin"
+                    or self.headers.get("X-LumiBox-Lampa") != "1"):
+                self.send_error(403)
+                return None
+            body = take_movie()
+            self.send_response(200 if body else 204)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return BytesIO(body) if body else None
         if path not in (TV_PATH, "/", "/index.html", "/app.min.js"):
             return super().send_head()
         try:
@@ -127,8 +198,13 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         if path == TV_PATH:
             self.send_header("X-LumiBox-TV", "1")
+            self.send_header("X-LumiBox-Movies", "1")
         self.end_headers()
         return BytesIO(body)
+
+    def log_request(self, code="-", size="-"):
+        if self.path != MOVIE_PATH:
+            super().log_request(code, size)
 
     def do_POST(self):
         if self.path != CLOSE_PATH:

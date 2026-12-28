@@ -12,6 +12,9 @@ from gi.repository import Gtk, Gdk, GdkPixbuf, GLib, Pango
 from core import ADBLOCK_PLUS_URL, CONFIG, VERSION, load_settings, save_settings, browser_command, browser_profile, available, service_command, valid_url
 import cursor
 import desktop
+import cinema
+from cinema_view import Shelf
+import diagnostics
 import lampa
 import logos
 import mihomo
@@ -25,14 +28,15 @@ label { color: #eef4fa; }
 .hero { font-size: 34px; font-weight: 800; color: #ffffff; }
 .sub { font-size: 15px; color: #a6b6cc; }
 .clock { font-size: 25px; font-weight: 700; }
-button.tile { background-image: none; background-color: #202c41; color: white; border: 2px solid #2b3b53; border-radius: 18px; padding: 18px; box-shadow: none; }
+button.tile { background-image: none; background-color: #202c41; color: white; border: 2px solid #2b3b53; border-radius: 13px; padding: 6px; box-shadow: none; }
 button.tile:focus, button.tile:hover { border: 3px solid #78f3cf; background-color: #284354; color: white; }
 button.tile.primary { background-color: #21564f; border-color: #367768; }
 button.tile.primary:focus { border-color: #78f3cf; background-color: #2b786b; }
 .tile-title { font-size: 24px; font-weight: 700; }
-.tile-sub { color: #c0cddd; font-size: 14px; }
 button.small { color: white; background-image: none; background-color: #25334b; border-radius: 10px; padding: 10px; }
 button.small:focus { border: 2px solid #78f3cf; }
+button.header-tool { color: white; background-image: none; background-color: #25334b; border: 2px solid #2b3b53; border-radius: 8px; padding: 5px 8px; }
+button.header-tool:focus, button.header-tool:hover { border-color: #78f3cf; background-color: #284354; }
 dialog button { color: #ffffff; background-image: none; background-color: #25334b; }
 dialog button:hover, dialog button:focus { color: #ffffff; background-color: #284354; border-color: #78f3cf; }
 dialog button:disabled { color: #a6b6cc; background-color: #202c41; }
@@ -43,6 +47,9 @@ button.tile.compact { padding: 4px; border-radius: 12px; }
 .state-up { color: #63e3a1; }
 .state-down { color: #ff777c; }
 button.update-badge { background-image: none; background-color: #41361c; color: #ffd675; padding: 2px 6px; border-radius: 6px; }
+button.cinema-tab, button.film-poster { color: white; background-image: none; background-color: #202c41; border: 2px solid #2b3b53; border-radius: 9px; padding: 4px; box-shadow: none; }
+button.cinema-tab.selected { background-color: #22584f; }
+button.cinema-tab:focus, button.film-poster:focus { border-color: #78f3cf; background-color: #284354; }
 entry { color: #eaf3ff; background: #222f45; }
 """
 class Launcher(Gtk.Window):
@@ -50,6 +57,13 @@ class Launcher(Gtk.Window):
         super().__init__(title="LumiBox")
         self.set_default_size(1100, 650)
         self.settings = load_settings()
+        try:
+            self.settings["cinema_region"] = cinema.region_code(self.settings["cinema_region"])
+        except ValueError:
+            self.settings["cinema_region"] = ""
+        self.normal_animations = Gtk.Settings.get_default().get_property("gtk-enable-animations")
+        self.cinema_busy = False
+        self.refresh_count = 0
         self.buttons = []
         self.apps = desktop.Applications()
         self.app_updates_active = False
@@ -63,8 +77,8 @@ class Launcher(Gtk.Window):
         self.wg_dialog_widgets = None
         self.connect("destroy", self.shutdown)
         self.connect("key-press-event", self.key)
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
-        root.set_border_width(28)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        root.set_border_width(20)
         self.add(root)
         header = Gtk.Box(spacing=8)
         brand = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
@@ -91,12 +105,30 @@ class Launcher(Gtk.Window):
         for label in (self.clock, self.date):
             label.set_xalign(1)
             time_box.pack_start(label, False, False, 0)
+        controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        shortcuts = Gtk.Box(spacing=4)
+        self.header_actions = []
+        for icon, caption, action in (
+            ("network-wireless-symbolic", "Сеть и пульт", self.network_dialog),
+            ("preferences-system-symbolic", "Настройки", self.options),
+            ("system-shutdown-symbolic", "Питание", self.power),
+        ):
+            button = Gtk.Button(image=Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU))
+            button.set_always_show_image(True)
+            button.get_style_context().add_class("header-tool")
+            button.set_tooltip_text(caption)
+            button.get_accessible().set_name(caption)
+            button.connect("clicked", lambda _, callback=action: callback())
+            shortcuts.pack_start(button, False, False, 0)
+            self.header_actions.append(button)
+        controls.pack_start(shortcuts, False, False, 0)
         self.vpn_button = Gtk.Button(label="VPN")
         self.vpn_button.get_style_context().add_class("small")
         self.vpn_button.set_tooltip_text("Выбор сервера Mihomo")
         self.vpn_button.connect("clicked", lambda _: self.vpn_dialog())
-        self.vpn_button.set_valign(Gtk.Align.CENTER)
-        header.pack_end(self.vpn_button, False, False, 0)
+        self.vpn_button.set_halign(Gtk.Align.END)
+        controls.pack_start(self.vpn_button, False, False, 0)
+        header.pack_end(controls, False, False, 0)
         header.pack_end(time_box, False, False, 0)
         root.pack_start(header, False, False, 0)
         self.indicators = {}
@@ -120,7 +152,7 @@ class Launcher(Gtk.Window):
         self.wg_status = self.indicators["wireguard"][1]
         self.indicator("wireguard", False, "WireGuard · проверка…")
         root.pack_start(status, False, False, 0)
-        grid = Gtk.Grid(column_homogeneous=True, row_homogeneous=True, column_spacing=15, row_spacing=15)
+        grid = Gtk.Grid(column_homogeneous=True, row_homogeneous=True, column_spacing=10, row_spacing=8)
         root.pack_start(grid, True, True, 0)
         tiles = [
             ("video-display", "Lampa", "Каталог фильмов", self.open_lampa, True),
@@ -132,26 +164,22 @@ class Launcher(Gtk.Window):
              lambda: self.native("thunar", ["thunar", str(Path.home())], ("thunar",)), False),
             ("network-server", "TorrServer", "Локальный сервер",
              lambda: self.web("http://127.0.0.1:8090/", True, "torrserver"), False),
-            ("network-vpn", "Сеть и пульт", "WireGuard, Mihomo, смартфон", self.network_dialog, False),
-            ("preferences-system", "Настройки", "Сеть, службы, приложения", self.options, False),
-            ("system-shutdown", "Питание", "Сон и выключение", self.power, False),
         ]
         for i, (icon, title, sub, callback, primary) in enumerate(tiles):
             btn = Gtk.Button()
             btn.get_style_context().add_class("tile")
             if primary: btn.get_style_context().add_class("primary")
-            b = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            b = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             b.set_valign(Gtk.Align.CENTER)
             b.set_halign(Gtk.Align.CENTER)
             if i == 0:
-                image = self.logo("lampa", 54)
+                image = self.logo("lampa", 34)
             else:
                 image = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.DIALOG)
-                image.set_pixel_size(26 if i == 1 else 46)
+                image.set_pixel_size(20 if i == 1 else 30)
             b.pack_start(image, False, False, 0)
             b.pack_start(self.label(title, "tile-title"), False, False, 0)
-            if i != 1:
-                b.pack_start(self.label(sub, "tile-sub"), False, False, 0)
+            btn.set_tooltip_text(sub)
             btn.add(b)
             btn.connect("clicked", lambda _, func=callback: func())
             if i == 1:
@@ -168,11 +196,18 @@ class Launcher(Gtk.Window):
             else:
                 grid.attach(btn, i % 3, i // 3, 1, 1)
             self.buttons.append(btn)
-        root.pack_end(self.label("↑ ↓ ← →  Навигация     OK / Enter  Выбор     Super+Home  Главное меню     F11  Полноэкранный режим", "sub"), False, False, 0)
+        monitor = self.get_display().get_primary_monitor()
+        height = monitor.get_geometry().height if monitor else 720
+        self.shelf = Shelf(self.open_movie, self.cinema_dialog, height, self.settings["low_power"])
+        root.pack_start(self.shelf, False, False, 0)
+        root.pack_end(self.label("↑ ↓ ← →  Навигация     OK / Enter  Выбор     Super+Home  Главное меню", "sub"), False, False, 0)
+        self.apply_low_power()
         self.refresh()
         GLib.timeout_add_seconds(5, self.refresh)
         self.restore_remote()
         GLib.timeout_add_seconds(20, self.restore_remote)
+        self.refresh_cinema()
+        GLib.timeout_add_seconds(3600, self.start_cinema_refresh)
         self.show_all()
         self.buttons[0].grab_focus()
         self.fullscreen()
@@ -224,6 +259,60 @@ class Launcher(Gtk.Window):
             self.web(desktop, True, "lampa")
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             self.message(str(exc))
+
+    def open_movie(self, movie_id):
+        url = self.settings["lampa_url"]
+        try:
+            screen = lampa.desktop_url(url)
+            if screen != url and lampa.desktop_available(screen, movies=True):
+                if self.settings["proxy"] and not available(17890):
+                    self.web(screen, True, "lampa")
+                    return
+                lampa.queue_movie(movie_id)
+                self.web(screen, True, "lampa")
+            else:
+                supported = screen != url and lampa.desktop_available(screen)
+                target = screen if supported else url
+                instance = desktop.browser_instance(target)
+                if self.apps.existing("lampa", lambda window: window.instance == instance):
+                    self.message("Для перехода к карточке закройте текущее окно Lampa и снова выберите фильм.")
+                else:
+                    self.web(lampa.movie_url(target, movie_id), True, "lampa")
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            self.message(str(exc))
+
+    def apply_low_power(self):
+        low_power = self.settings["low_power"]
+        Gtk.Settings.get_default().set_property("gtk-enable-animations", self.normal_animations and not low_power)
+        if self.shelf.low_power != low_power:
+            self.shelf.low_power = low_power
+            self.shelf.render()
+
+    def start_cinema_refresh(self):
+        self.refresh_cinema()
+        return GLib.SOURCE_CONTINUE
+
+    def refresh_cinema(self, force=False):
+        if self.cinema_busy:
+            return
+        region = self.settings["cinema_region"]
+        cached, _ = cinema.cached(region)
+        if cached and cached != self.shelf.catalog:
+            self.shelf.set_catalog(cached, "")
+        self.cinema_busy = True
+
+        def finish(catalog, status):
+            self.cinema_busy = False
+            if region == self.settings["cinema_region"]:
+                self.shelf.set_catalog(catalog, status)
+            else:
+                self.refresh_cinema(force=True)
+
+        def worker():
+            GLib.idle_add(finish, *cinema.refresh(region, force))
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def refresh(self):
         now = datetime.now()
         weekdays = ("Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье")
@@ -244,7 +333,9 @@ class Launcher(Gtk.Window):
             self.indicator(key, active, title, "в сети" if active else "локальная служба недоступна")
         proxy = self.settings["proxy"] and available(17890)
         self.indicator("proxy", proxy, "Прокси", "включён в браузере" if proxy else "прямое соединение")
-        self.poll_wireguard()
+        if not self.settings["low_power"] or self.refresh_count % 3 == 0:
+            self.poll_wireguard()
+        self.refresh_count += 1
         return True
 
     def indicator(self, key, active, label, detail=""):
@@ -495,13 +586,25 @@ class Launcher(Gtk.Window):
             if name == "Home":
                 self.buttons[0].grab_focus()
                 return True
+            if self.shelf.navigate(focus, name, self.buttons):
+                return True
+            if focus in self.header_actions:
+                index = self.header_actions.index(focus)
+                if name in ("Return", "KP_Enter"):
+                    focus.clicked()
+                elif name == "Down":
+                    self.vpn_button.grab_focus()
+                elif name in ("Left", "Right"):
+                    step = 1 if name == "Right" else -1
+                    self.header_actions[max(0, min(len(self.header_actions) - 1, index + step))].grab_focus()
+                return True
             if focus in (self.update_badge, self.vpn_button, self.youtube, self.hdrezka):
                 if name in ("Return", "KP_Enter"):
                     focus.clicked()
                 else:
                     neighbors = {
                         self.update_badge: {"Right": self.vpn_button, "Down": self.buttons[0]},
-                        self.vpn_button: {"Down": self.buttons[2], "Left": self.update_badge
+                        self.vpn_button: {"Down": self.buttons[2], "Up": self.header_actions[1], "Left": self.update_badge
                                           if self.update_badge.get_visible() else self.vpn_button},
                         self.youtube: {"Left": self.buttons[0], "Right": self.hdrezka,
                                        "Up": self.buttons[1], "Down": self.buttons[4]},
@@ -521,10 +624,14 @@ class Launcher(Gtk.Window):
             if (name, i) in (("Down", 1), ("Up", 4)):
                 self.youtube.grab_focus()
                 return True
+            last_row = len(self.buttons) - 3
+            if name == "Down" and i >= last_row:
+                self.shelf.focus_card((i - last_row) * 2)
+                return True
             if name == "Left": i = i-1 if i%3 else i
             if name == "Right": i = i+1 if i%3 != 2 else i
             if name == "Up": i = max(0, i-3) if i>=3 else i
-            if name == "Down": i = min(8, i+3) if i<6 else i
+            if name == "Down": i += 3
             self.buttons[i].grab_focus()
             return True
         return False
@@ -561,7 +668,8 @@ class Launcher(Gtk.Window):
             return
         try:
             windowed = key in ("browser", "youtube", "hdrezka")
-            command = browser_command(url, proxy, app, window_size=self.browser_size() if windowed else None)
+            command = browser_command(url, proxy, app, window_size=self.browser_size() if windowed else None,
+                                      low_power=self.settings["low_power"])
             if app:
                 instance = desktop.browser_instance(url)
                 self.application(key, command, lambda window: window.instance == instance, windowed=windowed)
@@ -586,7 +694,7 @@ class Launcher(Gtk.Window):
             self.message("Для установки Adblock Plus в профиль прокси сначала запустите Mihomo.")
             return
         try:
-            self.run(browser_command(ADBLOCK_PLUS_URL, proxy))
+            self.run(browser_command(ADBLOCK_PLUS_URL, proxy, low_power=self.settings["low_power"]))
         except (ValueError, RuntimeError) as exc:
             self.message(str(exc))
     def player(self):
@@ -601,7 +709,7 @@ class Launcher(Gtk.Window):
                 self.native("mpv", ["mpv", "--fs", "--", d.get_filename()], ("mpv",), check_process=True)
             d.destroy()
         else: self.message("Установите VLC или MPV.")
-    def action(self, key, verb):
+    def action(self, key, verb, finished=None):
         def task():
             try:
                 p = subprocess.run(service_command(key, verb), capture_output=True, text=True, timeout=25)
@@ -609,6 +717,8 @@ class Launcher(Gtk.Window):
                     GLib.idle_add(self.message, p.stderr.strip() or "Ошибка службы.")
             except (OSError, subprocess.TimeoutExpired) as e: GLib.idle_add(self.message, str(e))
             GLib.idle_add(self.refresh)
+            if finished:
+                GLib.idle_add(finished)
         threading.Thread(target=task, daemon=True).start()
     def dialog(self, title):
         d = Gtk.Dialog(title=title, transient_for=self, modal=True)
@@ -727,7 +837,12 @@ class Launcher(Gtk.Window):
             self.terminal("mihomo-import", "LumiBox · Импорт Mihomo", "proxy-config", filename)
         else: d.destroy()
     def options(self, focus_url=None):
-        d, area = self.dialog("Настройки LumiBox " + VERSION)
+        d, content = self.dialog("Настройки LumiBox " + VERSION)
+        d.set_default_size(690, 540)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vscrollbar_policy=Gtk.PolicyType.AUTOMATIC)
+        area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        scroll.add(area)
+        content.pack_start(scroll, True, True, 0)
         links = Gtk.Grid(row_spacing=6, column_spacing=10)
         area.pack_start(links, False, False, 0)
         fields = {}
@@ -759,10 +874,20 @@ class Launcher(Gtk.Window):
                    lambda: (d.response(Gtk.ResponseType.CLOSE), self.adblock_plus()))
         self.small(area, "Сеть / Wi-Fi", lambda: self.native("network-editor", ["nm-connection-editor"],
                                                            ("nm-connection-editor",)))
-        self.small(area, "Перезапустить TorrServer", lambda: self.action("torrserver", "restart"))
         self.small(area, "Проверить обновления приложений", self.app_updates_dialog)
-        self.small(area, "Диагностика компонентов",
-                   lambda: self.terminal("diagnostics", "LumiBox · Диагностика", "status"))
+        features = Gtk.Box(homogeneous=True, spacing=6)
+        self.small(features, "Диагностика", self.diagnostics_dialog)
+        self.small(features, "Киноновинки", self.cinema_dialog)
+        area.pack_start(features, False, False, 0)
+        lite = Gtk.CheckButton(label="Режим старого железа")
+        lite.set_active(self.settings["low_power"])
+        lite.set_tooltip_text("Меньше фоновых опросов, анимаций и активных окон Chromium")
+        def mode_changed(button):
+            self.settings["low_power"] = button.get_active()
+            save_settings(self.settings)
+            self.apply_low_power()
+        lite.connect("toggled", mode_changed)
+        area.pack_start(lite, False, False, 0)
         self.small(area, "Обновление LumiBox", lambda: (d.response(Gtk.ResponseType.CLOSE),
                                                        GLib.idle_add(self.update_dialog)))
         self.small(area, "RustDesk (если установлен)", lambda: self.native("rustdesk", ["rustdesk"], ("rustdesk",)))
@@ -771,6 +896,100 @@ class Launcher(Gtk.Window):
         if focus_url:
             fields[focus_url].grab_focus()
         d.run()
+        d.destroy()
+
+    def cinema_dialog(self):
+        d, area = self.dialog("Киноновинки")
+        present = cinema.has_token()
+        info = self.label("Токен TMDB сохранён." if present else "Для загрузки списка понадобится токен TMDB.", "sub")
+        area.pack_start(info, False, False, 0)
+        token = Gtk.Entry(visibility=False, input_purpose=Gtk.InputPurpose.PASSWORD)
+        token.set_placeholder_text("API Read Access Token")
+        area.pack_start(token, False, False, 0)
+        region = Gtk.Entry(max_length=2, text=self.settings["cinema_region"])
+        region.set_placeholder_text("Код страны · пусто для всех стран")
+        area.pack_start(region, False, False, 0)
+        credit = self.label("О данных · This product uses the TMDB API but is not endorsed or certified by TMDB.", "sub")
+        credit.set_line_wrap(True)
+        attribution = Gtk.Box(spacing=8)
+        attribution.pack_start(self.logo("tmdb", 62), False, False, 0)
+        attribution.pack_start(credit, True, True, 0)
+        area.pack_end(attribution, False, False, 0)
+
+        def save():
+            try:
+                country = cinema.region_code(region.get_text())
+                value = token.get_text().strip()
+                if value:
+                    cinema.set_token(value)
+                self.settings["cinema_region"] = country
+                save_settings(self.settings)
+            except (OSError, ValueError) as exc:
+                self.message(str(exc))
+                return
+            self.refresh_cinema(force=True)
+            d.response(Gtk.ResponseType.CLOSE)
+
+        self.small(area, "Сохранить и обновить список", save)
+        d.show_all()
+        d.run()
+        d.destroy()
+
+    def diagnostics_dialog(self):
+        d, area = self.dialog("Диагностика")
+        d.set_default_size(710, 470)
+        indicator = self.label("Проверяю состояние…", "sub")
+        indicator.set_xalign(0)
+        area.pack_start(indicator, False, False, 0)
+        table = Gtk.Grid(row_spacing=7, column_spacing=18)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vscrollbar_policy=Gtk.PolicyType.AUTOMATIC)
+        scroll.add(table)
+        area.pack_start(scroll, True, True, 0)
+        actions = Gtk.Box(homogeneous=True, spacing=5)
+        area.pack_start(actions, False, False, 0)
+        closed = False
+
+        def display(rows):
+            if closed:
+                return
+            for old in table.get_children():
+                table.remove(old)
+            for index, (caption, result) in enumerate(rows):
+                name = self.label(caption, "sub")
+                name.set_xalign(0)
+                value = self.label(result, "sub")
+                value.set_xalign(0)
+                value.set_hexpand(True)
+                value.set_line_wrap(True)
+                table.attach(name, 0, index, 1, 1)
+                table.attach(value, 1, index, 1, 1)
+            indicator.set_text("Состояние на " + datetime.now().strftime("%H:%M"))
+            table.show_all()
+            actions.set_sensitive(True)
+
+        def check():
+            if closed:
+                return
+            actions.set_sensitive(False)
+            indicator.set_text("Проверяю состояние…")
+            args = (self.wg_profiles, self.wg_error, self.settings["proxy"])
+            def worker():
+                GLib.idle_add(display, diagnostics.snapshot(*args))
+            threading.Thread(target=worker, daemon=True).start()
+
+        def restart(key):
+            actions.set_sensitive(False)
+            indicator.set_text("Перезапускаю службу…")
+            self.action(key, "restart", check)
+
+        self.small(actions, "Обновить", check)
+        for key, name, _ in diagnostics.COMPONENTS:
+            button = self.small(actions, "↻ " + name, lambda service=key: restart(service))
+            button.set_tooltip_text("Перезапустить " + name)
+        d.show_all()
+        check()
+        d.run()
+        closed = True
         d.destroy()
 
     def app_updates_dialog(self):
