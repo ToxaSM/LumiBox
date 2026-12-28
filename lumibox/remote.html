@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Пульт LumiBox</title>
+<style>
+:root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #101622; color: #eef4fa; }
+body { max-width: 380px; margin: auto; padding: 1.5rem; }
+h1 { margin-top: 0; font-size: 1.6rem; }
+label { display: block; margin-bottom: .5rem; }
+input, button { box-sizing: border-box; border: 1px solid #495a72; border-radius: .75rem; font: inherit; }
+input { width: 100%; padding: .8rem; margin-bottom: .8rem; background: #172235; }
+button { min-height: 3.2rem; background: #243650; color: inherit; touch-action: manipulation; cursor: pointer; }
+button:active { background: #36516f; }
+:focus-visible { outline: 3px solid #78f3cf; outline-offset: 2px; }
+.primary { background: #21564f; }
+.wide { width: 100%; margin-bottom: .7rem; }
+.pad, .controls { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: .55rem; margin-bottom: .9rem; }
+.pad button { min-height: 3.7rem; font-size: 1.3rem; }
+.up { grid-column: 2; }
+.left { grid-column: 1; }
+.down { grid-column: 2; }
+#status { min-height: 2.8em; color: #b7c8de; }
+</style>
+</head>
+<body>
+<h1>Пульт LumiBox</h1>
+<form id="pair">
+  <label for="code">Код с экрана телевизора</label>
+  <input id="code" type="password" maxlength="12" required autocomplete="off" autocapitalize="characters">
+  <button class="primary wide">Подключить пульт</button>
+</form>
+<section id="controls" aria-label="Управление" hidden>
+  <button class="wide" data-key="home">Главное меню</button>
+  <div class="pad" aria-label="Навигация">
+    <button class="up" data-key="up" aria-label="Вверх">↑</button>
+    <button class="left" data-key="left" aria-label="Влево">←</button>
+    <button class="primary" data-key="ok">OK</button>
+    <button data-key="right" aria-label="Вправо">→</button>
+    <button class="down" data-key="down" aria-label="Вниз">↓</button>
+  </div>
+  <div class="controls">
+    <button data-key="back">Назад</button>
+    <button data-key="play">Пуск / пауза</button>
+    <button data-key="fullscreen">Весь экран</button>
+    <button data-key="volume-down" aria-label="Тише">Громкость −</button>
+    <button data-key="mute">Без звука</button>
+    <button data-key="volume-up" aria-label="Громче">Громкость +</button>
+  </div>
+  <button id="leave" class="wide">Разъединить</button>
+</section>
+<p id="status" role="status"></p>
+<script>
+"use strict";
+const form = document.querySelector("#pair");
+const input = document.querySelector("#code");
+const controls = document.querySelector("#controls");
+const status = document.querySelector("#status");
+let code = "";
+let busy = false;
+function leave() {
+  code = "";
+  controls.hidden = true;
+  form.hidden = false;
+  input.value = "";
+  input.focus();
+}
+async function send(path, candidate) {
+  if (busy) return false;
+  busy = true;
+  try {
+    const response = await fetch(path, {
+      method: "POST", headers: {"X-LumiBox-Code": candidate}, redirect: "error",
+      signal: AbortSignal.timeout(4000)
+    });
+    if (response.status === 401) {
+      leave();
+      status.textContent = "Проверьте код на телевизоре.";
+    } else if (!response.ok) {
+      status.textContent = response.status === 429 ? "Повторите команду." : "Команда недоступна.";
+    } else {
+      status.textContent = "";
+      return true;
+    }
+  } catch {
+    status.textContent = "Нет связи с LumiBox. Проверьте Wi-Fi и пульт на телевизоре.";
+  } finally {
+    busy = false;
+  }
+  return false;
+}
+form.addEventListener("submit", async event => {
+  event.preventDefault();
+  const candidate = input.value.trim().toUpperCase();
+  if (await send("/pair", candidate)) {
+    code = candidate;
+    input.value = "";
+    form.hidden = true;
+    controls.hidden = false;
+    status.textContent = "Пульт подключён.";
+  }
+});
+controls.addEventListener("click", event => {
+  if (event.target.dataset.key && code) send("/key/" + event.target.dataset.key, code);
+});
+document.querySelector("#leave").addEventListener("click", () => {
+  leave();
+  status.textContent = "";
+});
+</script>
+</body>
+</html>

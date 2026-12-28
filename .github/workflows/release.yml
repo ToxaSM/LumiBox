@@ -1,0 +1,74 @@
+name: Test, build and release LumiBox
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the version in the selected main commit
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -m unittest discover -s tests -v
+          python3 -m compileall -q lumibox
+          bash -n install.sh
+          bash -n uninstall.sh
+      - name: Smoke test installed GTK launcher
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-gi gir1.2-gtk-3.0 xvfb xauth
+          export HOME="$RUNNER_TEMP/lumibox-home"
+          mkdir -p "$HOME"
+          ./install.sh --skip-apt --no-autostart
+          ~/.local/bin/lumibox-components --help
+          PYTHONPATH="$HOME/.local/share/lumibox/app/current" xvfb-run -a /usr/bin/python3 tests/gtk_smoke.py
+          ./uninstall.sh
+      - id: version
+        run: |
+          version="$(PYTHONPATH=lumibox python3 -c 'from core import VERSION; print(VERSION)')"
+          tag="v$version"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then tag="$GITHUB_REF_NAME"; fi
+          python3 scripts/package.py --tag "$tag"
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+          (cd dist && sha256sum -c ./*.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LumiBox-Linux-x64
+          path: dist/
+          if-no-files-found: error
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: lumibox-release-${{ needs.package.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: LumiBox-Linux-x64
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.package.outputs.tag }}
+        run: |
+          (cd dist && sha256sum -c ./*.sha256)
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            gh release create "$TAG" dist/* --verify-tag --title "LumiBox $TAG" --generate-notes
+          else
+            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "LumiBox $TAG" --generate-notes
+          fi

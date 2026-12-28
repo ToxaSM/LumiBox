@@ -1,0 +1,10 @@
+[Unit]
+Description=Install a verified LumiBox release
+
+[Service]
+Type=oneshot
+ExecStart="%h/.local/bin/lumibox-components" update
+NoNewPrivileges=yes
+UMask=0077
+Nice=10
+TimeoutStartSec=90
