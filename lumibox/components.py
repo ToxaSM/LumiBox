@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import urllib.request
 from pathlib import Path
@@ -36,7 +37,11 @@ def select_asset(assets, component):
             if re.fullmatch(pattern, asset["name"]): return asset
     raise RuntimeError("Не найдена совместимая сборка "+component)
 
-def download_binary(component):
+def download_binary(component, reuse_installed=False):
+    target = BIN / component
+    if reuse_installed and target.is_file() and os.access(target, os.X_OK):
+        print("Используется установленный бинарник", component)
+        return
     repo = {"mihomo":"MetaCubeX/mihomo","torrserver":"YouROK/TorrServer"}[component]
     rel = release(repo)
     asset = select_asset(rel["assets"], component)
@@ -60,7 +65,6 @@ def download_binary(component):
         staged.chmod(0o755)
         # Smoke test before replacing a working binary on old hardware.
         run([str(staged), "-v" if component == "mihomo" else "--version"],timeout=20)
-        target = BIN/component
         if target.exists(): shutil.copy2(target, target.with_suffix(".previous"))
         staged.replace(target)
     print("Установлен", component)
@@ -69,23 +73,32 @@ def unit_path(key):
     return UNITS/SERVICES[key]
 
 def unit(key, argv, work):
-    # systemd quoting; avoid shell expansion and %-specifiers in filenames
-    def quote(s): return '"' + str(s).replace("%","%%").replace("\\","\\\\").replace('"','\\"').replace("$","$$") + '"'
-    if any("\n" in str(s) or "\r" in str(s) for s in [*argv,work]): raise ValueError("Недопустимый путь")
-    work.mkdir(parents=True,exist_ok=True)
-    UNITS.mkdir(parents=True,exist_ok=True)
+    def quote_arg(value):
+        escaped = str(value).replace("%", "%%").replace("\\", "\\\\").replace('"', '\\"').replace("$", "$$")
+        return '"' + escaped + '"'
+
+    if any(set(str(value)) & {"\n", "\r", "\x00"} for value in [*argv, work]):
+        raise ValueError("Недопустимый путь")
+    work = work.absolute()
+    # WorkingDirectory accepts a literal path, while ExecStart splits quoted arguments.
+    directory = work.as_posix().replace("%", "%%")
+    work.mkdir(parents=True, exist_ok=True)
+    UNITS.mkdir(parents=True, exist_ok=True)
     unit_path(key).write_text(
-        "[Unit]\nDescription=LumiBox "+key+"\n[Service]\nType=simple\n"+
-        "WorkingDirectory="+quote(work)+"\nExecStart="+" ".join(map(quote,argv))+
-        "\nRestart=on-failure\nRestartSec=5\nNoNewPrivileges=yes\nUMask=0077\n[Install]\nWantedBy=default.target\n")
-    run(["systemctl","--user","daemon-reload"])
+        f"[Unit]\nDescription=LumiBox {key}\n[Service]\nType=simple\n"
+        f"WorkingDirectory={directory}\nExecStart={' '.join(map(quote_arg, argv))}\n"
+        "Restart=on-failure\nRestartSec=5\nNoNewPrivileges=yes\nUMask=0077\n"
+        "[Install]\nWantedBy=default.target\n",
+        encoding="utf-8", newline="\n",
+    )
+    run(["systemctl", "--user", "daemon-reload"])
 
 def activate(key):
     run(service_command(key,"enable"))
     run(service_command(key,"restart"))
 
-def install_torrserver():
-    download_binary("torrserver")
+def install_torrserver(reuse_installed=False):
+    download_binary("torrserver", reuse_installed)
     state = DATA/"torrserver"
     unit("torrserver",[BIN/"torrserver","--ip","127.0.0.1","--port","8090","--path",state],state)
     activate("torrserver")
@@ -102,8 +115,8 @@ def install_lampa():
     unit("lampa",["/usr/bin/python3","-m","http.server","8765","--bind","127.0.0.1","--directory",target],target)
     activate("lampa")
 
-def install_mihomo():
-    download_binary("mihomo")
+def install_mihomo(reuse_installed=False):
+    download_binary("mihomo", reuse_installed)
     state=DATA/"mihomo"; state.mkdir(parents=True,exist_ok=True)
     config=state/"config.yaml"
     if not config.exists():
@@ -156,6 +169,7 @@ def main():
     parser=argparse.ArgumentParser()
     sub=parser.add_subparsers(dest="cmd",required=True)
     p=sub.add_parser("install"); p.add_argument("component",choices=["all","torrserver","lampa","mihomo"])
+    p.add_argument("--reuse-installed", action="store_true", help="использовать ранее скачанные бинарники")
     p=sub.add_parser("proxy-config"); p.add_argument("path")
     for command in ("status", "check-update", "update", "update-token", "auto-update"):
         p = sub.add_parser(command)
@@ -163,8 +177,17 @@ def main():
             p.add_argument("state", choices=("on", "off"))
     a=parser.parse_args()
     if a.cmd=="install":
-        funcs={"torrserver":install_torrserver,"lampa":install_lampa,"mihomo":install_mihomo}
-        for key in funcs if a.component=="all" else [a.component]: funcs[key]()
+        installers = {"torrserver": lambda: install_torrserver(a.reuse_installed),
+                      "lampa": install_lampa, "mihomo": lambda: install_mihomo(a.reuse_installed)}
+        failures = []
+        for key in installers if a.component == "all" else [a.component]:
+            try:
+                installers[key]()
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                failures.append(key)
+                print(f"{key}: {exc}", file=sys.stderr)
+        if failures:
+            raise RuntimeError("Не удалось установить компоненты: " + ", ".join(failures))
     elif a.cmd=="proxy-config": proxy_config(a.path)
     elif a.cmd=="status": status()
     elif a.cmd == "update-token": updater.set_token()

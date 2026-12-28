@@ -55,7 +55,7 @@ if command -v xfconf-query >/dev/null && xfconf-query -c xfce4-keyboard-shortcut
   xfconf-query -c xfce4-keyboard-shortcuts -p "$key" -n -t string -s "$HOME/.local/bin/lumibox-home" || true
  fi
 fi
-if ((components)); then "$HOME/.local/bin/lumibox-components" install all; fi
+if ((components)); then "$HOME/.local/bin/lumibox-components" install all --reuse-installed; fi
 echo "Готово. Запуск: $HOME/.local/bin/lumibox-home"
 echo "Компоненты: $HOME/.local/bin/lumibox-components install all"
 echo "Автозапуск оболочки включается при входе пользователя; автоматический вход настройте в Mint отдельно."

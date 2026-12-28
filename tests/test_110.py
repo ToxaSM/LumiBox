@@ -4,6 +4,8 @@ import importlib.util
 import ipaddress
 import io
 import json
+import shutil
+import subprocess
 from pathlib import Path
 import sys
 import tarfile
@@ -16,9 +18,30 @@ from urllib.request import Request
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lumibox"))
 import core
+import components
 import remote
 import updater
 import wireguard
+
+
+class ComponentUnitTests(unittest.TestCase):
+    def test_working_directory_is_literal_and_systemd_accepts_it(self):
+        verifier = shutil.which("systemd-analyze")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            work = root / "Media data 50%" / "torrserver"
+            units = root / "units"
+            executable = shutil.which("true") or "/usr/bin/true"
+            with patch.object(components, "UNITS", units), patch.object(components, "run") as run:
+                components.unit("torrserver", [executable, "--path", work], work)
+            unit = units / "lumibox-torrserver.service"
+            contents = unit.read_text(encoding="utf-8").splitlines()
+            escaped = work.as_posix().replace("%", "%%")
+            self.assertIn(f"WorkingDirectory={escaped}", contents)
+            run.assert_called_once_with(["systemctl", "--user", "daemon-reload"])
+            if verifier:
+                result = subprocess.run([verifier, "verify", str(unit)], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class WireGuardTests(unittest.TestCase):
