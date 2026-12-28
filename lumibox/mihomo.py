@@ -12,6 +12,35 @@ SOCKET = CONTROL / "api.sock"
 MAX_RESPONSE = 4 * 1024 * 1024
 
 
+def ensure_selector(config):
+    """Keep existing selectors; create one for the supplied nodes or providers."""
+    if not isinstance(config, dict):
+        raise ValueError("YAML должен содержать объект конфигурации Mihomo.")
+    groups = config.get("proxy-groups") or []
+    proxies = config.get("proxies") or []
+    providers = config.get("proxy-providers") or {}
+    if (not isinstance(groups, list) or not isinstance(proxies, list) or not isinstance(providers, dict)
+            or any(not isinstance(item, dict) for item in [*groups, *proxies])):
+        raise ValueError("Проверьте разделы proxy-groups, proxies и proxy-providers.")
+    if any(group.get("type") == "select" for group in groups):
+        return False
+    names = {item.get("name") for item in [*groups, *proxies]}
+    name = "VPN"
+    suffix = 1
+    while name in names:
+        suffix += 1
+        name = f"VPN {suffix}"
+    choices = list(dict.fromkeys(["DIRECT", *(item["name"] for item in proxies if item.get("name"))]))
+    group = {"name": name, "type": "select", "proxies": choices}
+    if providers:
+        group["use"] = list(providers)
+    config["proxy-groups"] = [*groups, group]
+    rules = config.get("rules")
+    if not rules or rules == ["MATCH,DIRECT"]:
+        config["rules"] = [f"MATCH,{name}"]
+    return True
+
+
 def prepare_socket_directory():
     CONTROL.mkdir(mode=0o700, parents=True, exist_ok=True)
     if CONTROL.is_symlink() or CONTROL.stat().st_uid != os.getuid():

@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
-VERSION = "1.1.2"
+VERSION = "1.1.3"
 HOME = Path.home()
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "lumibox"
 DATA = Path(os.environ.get("XDG_DATA_HOME", HOME / ".local/share")) / "lumibox"

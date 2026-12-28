@@ -20,7 +20,7 @@ from core import CONFIG, DATA, DEFAULTS, VERSION, load_settings
 MAX_ASSET = 4 * 1024 * 1024
 MAX_PAYLOAD = 2 * 1024 * 1024
 REQUIRED = {"app.py", "components.py", "core.py", "updater.py", "remote.py",
-            "remote.html", "wireguard.py", "lampa.py", "mihomo.py"}
+            "remote.html", "wireguard.py", "lampa.py", "mihomo.py", "cursor.py"}
 TOKEN_NAME = "github-release-token"
 ASSET_HOSTS = {"release-assets.githubusercontent.com", "objects.githubusercontent.com",
                "github-releases.githubusercontent.com"}

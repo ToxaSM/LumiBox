@@ -12,12 +12,13 @@ import tarfile
 import tempfile
 import unittest
 from contextlib import closing
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 from urllib.request import Request
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lumibox"))
 import core
+import cursor
 import components
 import desktop
 import lampa
@@ -28,6 +29,30 @@ import wireguard
 
 
 class DesktopFeaturesTests(unittest.TestCase):
+    def test_idle_cursor_hides_once_and_reappears_on_movement(self):
+        pointer = Mock()
+        pointer.position.side_effect = [(10, 10, 0), (10, 10, 0), (10, 10, 0), (11, 10, 0)]
+        with patch.object(cursor.time, "monotonic", side_effect=[0, 0, 5, 6, 7]):
+            tracker = cursor.AutoHide(pointer)
+            for _ in range(4):
+                self.assertTrue(tracker.poll())
+            tracker.close()
+        self.assertEqual(pointer.visible.call_args_list, [call(False), call(True)])
+        pointer.close.assert_called_once()
+
+    def test_mihomo_adds_select_group_with_sources_and_preserves_other_rules(self):
+        current = {"mode": "rule", "rules": ["MATCH,DIRECT"]}
+        self.assertTrue(mihomo.ensure_selector(current))
+        self.assertEqual(current["proxy-groups"], [{"name": "VPN", "type": "select", "proxies": ["DIRECT"]}])
+        self.assertEqual(current["rules"], ["MATCH,VPN"])
+        self.assertFalse(mihomo.ensure_selector(current))
+        imported = {"proxies": [{"name": "Sample"}], "proxy-providers": {"Local": {}},
+                    "rules": ["DOMAIN,example.test,DIRECT", "MATCH,Sample"]}
+        self.assertTrue(mihomo.ensure_selector(imported))
+        self.assertEqual(imported["proxy-groups"][0]["proxies"], ["DIRECT", "Sample"])
+        self.assertEqual(imported["proxy-groups"][0]["use"], ["Local"])
+        self.assertEqual(imported["rules"], ["DOMAIN,example.test,DIRECT", "MATCH,Sample"])
+
     def test_only_one_kodi_launch_while_starting_or_window_open(self):
         manager = desktop.Applications()
         args = ["kodi", "-fs"]

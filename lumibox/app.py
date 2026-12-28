@@ -9,6 +9,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, Gdk, GLib, Pango
 from core import CONFIG, VERSION, load_settings, save_settings, browser_command, browser_profile, available, service_command, valid_url
+import cursor
 import desktop
 import lampa
 import mihomo
@@ -43,6 +44,8 @@ class Launcher(Gtk.Window):
         self.settings = load_settings()
         self.buttons = []
         self.apps = desktop.Applications()
+        self.cursor = cursor.for_desktop()
+        self.cursor_timer = GLib.timeout_add(200, self.cursor.poll) if self.cursor else None
         self.remote = None
         self.wg_profiles = []
         self.wg_reading = False
@@ -162,6 +165,9 @@ class Launcher(Gtk.Window):
         return True
 
     def shutdown(self, _):
+        if self.cursor:
+            GLib.source_remove(self.cursor_timer)
+            self.cursor.close()
         if self.remote:
             self.remote.stop()
         Gtk.main_quit()

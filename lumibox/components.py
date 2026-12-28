@@ -123,8 +123,10 @@ def install_mihomo(reuse_installed=False):
     state=DATA/"mihomo"; state.mkdir(parents=True,exist_ok=True)
     config=state/"config.yaml"
     if not config.exists():
-        config.write_text("mixed-port: 17890\nallow-lan: false\nbind-address: 127.0.0.1\nmode: rule\nlog-level: warning\nrules:\n  - MATCH,DIRECT\n")
-        config.chmod(0o600)
+        default = {"mixed-port": 17890, "allow-lan": False, "bind-address": "127.0.0.1",
+                   "mode": "rule", "log-level": "warning"}
+        mihomo.ensure_selector(default)
+        write_proxy_config(default, config)
     mihomo.prepare_socket_directory()
     unit("mihomo", [BIN/"mihomo", "-d", state, "-f", config, "-ext-ctl-unix", mihomo.SOCKET], state)
     if restart:
@@ -142,23 +144,56 @@ def normalize_proxy(raw):
         raw.pop(k,None)
     return raw
 
+def write_proxy_config(raw, config):
+    import yaml
+    state = config.parent
+    with tempfile.TemporaryDirectory(prefix=".config-", dir=state) as directory:
+        test = Path(directory) / "config.yaml"
+        test.write_text(yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        test.chmod(0o600)
+        result = subprocess.run([str(BIN/"mihomo"), "-t", "-d", str(state), "-f", str(test)],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        if result.returncode:
+            raise ValueError("Mihomo отклонил конфигурацию. Проверьте YAML и доступ к провайдеру.")
+        if config.exists():
+            backup = Path(directory) / "previous"
+            shutil.copyfile(config, backup)
+            backup.chmod(0o600)
+            backup.replace(config.with_suffix(".previous"))
+        test.replace(config)
+
+
 def proxy_config(filename):
     import yaml
-    state=DATA/"mihomo"
-    state.mkdir(parents=True,exist_ok=True)
-    source=Path(filename)
-    if source.stat().st_size>4*1024*1024: raise ValueError("Слишком большой YAML")
-    raw=normalize_proxy(yaml.safe_load(source.read_text()))
-    config=state/"config.yaml"
-    with tempfile.NamedTemporaryFile(mode="w",dir=state,suffix=".yaml",delete=False) as t:
-        test=Path(t.name); yaml.safe_dump(raw,t,allow_unicode=True,sort_keys=False)
-    try:
-        run([str(BIN/"mihomo"),"-t","-d",str(state),"-f",str(test)],timeout=60)
-        if config.exists(): shutil.copy2(config,config.with_suffix(".previous"))
-        test.replace(config); config.chmod(0o600)
-    finally:
-        test.unlink(missing_ok=True)
+    state = DATA / "mihomo"
+    state.mkdir(parents=True, exist_ok=True)
+    source = Path(filename)
+    if source.stat().st_size > 4 * 1024 * 1024:
+        raise ValueError("Слишком большой YAML")
+    raw = normalize_proxy(yaml.safe_load(source.read_text(encoding="utf-8")))
+    mihomo.ensure_selector(raw)
+    write_proxy_config(raw, state / "config.yaml")
     activate("mihomo")
+
+
+def prepare_vpn():
+    import yaml
+    config = DATA / "mihomo" / "config.yaml"
+    raw = yaml.safe_load(config.read_text(encoding="utf-8"))
+    if not mihomo.ensure_selector(raw):
+        print("Группа ручного выбора уже настроена.")
+        return
+    active = subprocess.run(service_command("mihomo", "is-active"), stdout=subprocess.DEVNULL,
+                            timeout=10).returncode == 0
+    write_proxy_config(raw, config)
+    if active:
+        try:
+            run(service_command("mihomo", "restart"), timeout=15)
+        except subprocess.SubprocessError:
+            config.with_suffix(".previous").replace(config)
+            run(service_command("mihomo", "restart"), timeout=15)
+            raise
+    print("Группа ручного выбора настроена.")
 
 def status():
     print("LumiBox",VERSION)
@@ -177,6 +212,7 @@ def main():
     p=sub.add_parser("install"); p.add_argument("component",choices=["all","torrserver","lampa","mihomo"])
     p.add_argument("--reuse-installed", action="store_true", help="использовать ранее скачанные бинарники")
     p=sub.add_parser("proxy-config"); p.add_argument("path")
+    sub.add_parser("prepare-vpn")
     sub.add_parser("serve-lampa")
     for command in ("status", "check-update", "update", "update-token", "auto-update"):
         p = sub.add_parser(command)
@@ -196,6 +232,7 @@ def main():
         if failures:
             raise RuntimeError("Не удалось установить компоненты: " + ", ".join(failures))
     elif a.cmd=="proxy-config": proxy_config(a.path)
+    elif a.cmd == "prepare-vpn": prepare_vpn()
     elif a.cmd=="status": status()
     elif a.cmd == "serve-lampa":
         from lampa import serve
