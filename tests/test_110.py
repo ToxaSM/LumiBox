@@ -19,9 +19,68 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lumibox"))
 import core
 import components
+import desktop
+import lampa
+import mihomo
 import remote
 import updater
 import wireguard
+
+
+class DesktopFeaturesTests(unittest.TestCase):
+    def test_only_one_kodi_launch_while_starting_or_window_open(self):
+        manager = desktop.Applications()
+        args = ["kodi", "-fs"]
+
+        def match(window):
+            return desktop.app_window(window, ("kodi", "kodi.bin"))
+
+        with patch.object(desktop, "running", return_value=False), \
+                patch.object(desktop, "windows", return_value=[]), \
+                patch.object(desktop.subprocess, "Popen") as start:
+            start.return_value.poll.return_value = None
+            manager.launch("kodi", args, match, ("kodi",))
+            manager.launch("kodi", args, match, ("kodi",))
+            start.assert_called_once_with(args, start_new_session=True)
+        with patch.object(desktop, "windows", return_value=[desktop.Window("0x0123", 42, "kodi", "kodi")]), \
+                patch.object(desktop.subprocess, "run") as run, patch.object(desktop.subprocess, "Popen") as start:
+            run.return_value.returncode = 0
+            manager.launch("kodi", args, match, ("kodi",))
+            run.assert_called_once_with(["wmctrl", "-ia", "0x0123"], timeout=2, check=False)
+            start.assert_not_called()
+        with patch.object(desktop, "windows", return_value=[]), patch.object(desktop, "running", return_value=True), \
+                patch.object(desktop.subprocess, "Popen") as start:
+            desktop.Applications().launch("kodi", args, match, ("kodi",))
+            start.assert_not_called()
+
+    def test_selects_configured_mihomo_groups_and_escapes_names(self):
+        response = {"proxies": {
+            "VPN/TV": {"type": "Selector", "now": "Сервер", "all": ["Сервер", "DIRECT"]},
+            "GLOBAL": {"type": "Selector", "all": ["DIRECT"]},
+            "Auto": {"type": "URLTest", "all": ["Сервер"]},
+        }}
+        with patch.object(mihomo, "request", side_effect=[{"mode": "rule"}, response]):
+            self.assertEqual(mihomo.selectors(), {"VPN/TV": ("Сервер", ["Сервер", "DIRECT"])})
+        with patch.object(mihomo, "request") as request:
+            mihomo.select("VPN/TV", "Сервер")
+            self.assertEqual(request.call_args.args[1], "/proxies/VPN%2FTV")
+            self.assertEqual(json.loads(request.call_args.args[2]), {"name": "Сервер"})
+
+    def test_lampa_click_and_exit_are_scoped_to_its_desktop_window(self):
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "app.min.js"
+            script.write_bytes(b"function canClick(e) { return false; }\nfunction close() {\n"
+                               b"if (Platform.is('webos') && typeof window.close == 'function') window.close();\n}")
+            patched = lampa.adapted_script(script, script.stat().st_mtime_ns)
+        self.assertIn(b"window.__lumiBoxLampa && e && e.isTrusted", patched)
+        self.assertIn(b"fetch('/__lumibox/close'", patched)
+        self.assertEqual(lampa.desktop_url("http://127.0.0.1:8765/"),
+                         "http://127.0.0.1:8765/lumibox-tv/")
+        self.assertEqual(lampa.desktop_url("https://example.test/"), "https://example.test/")
+        with patch.object(lampa, "windows", return_value=iter(["0x01000001"])), \
+                patch.object(lampa.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="42")) as run:
+            self.assertFalse(lampa.close_active())
+            self.assertEqual(run.call_count, 1)
 
 
 class ComponentUnitTests(unittest.TestCase):

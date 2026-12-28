@@ -14,6 +14,7 @@ import urllib.request
 from pathlib import Path
 from core import CONFIG, DATA, SERVICES, VERSION, service_command
 import updater
+import mihomo
 
 BIN = DATA / "bin"
 UNITS = Path(os.environ.get("XDG_CONFIG_HOME", Path.home()/".config")) / "systemd/user"
@@ -112,17 +113,22 @@ def install_lampa():
     else:
         run(["git","clone","--depth","1","https://github.com/yumata/lampa.git",str(target)])
     if not (target/"index.html").is_file(): raise RuntimeError("В upstream не найден index.html")
-    unit("lampa",["/usr/bin/python3","-m","http.server","8765","--bind","127.0.0.1","--directory",target],target)
+    unit("lampa", [Path.home() / ".local/bin/lumibox-components", "serve-lampa"], target)
     activate("lampa")
 
 def install_mihomo(reuse_installed=False):
+    restart = subprocess.run(service_command("mihomo", "is-active"), stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, timeout=10).returncode == 0
     download_binary("mihomo", reuse_installed)
     state=DATA/"mihomo"; state.mkdir(parents=True,exist_ok=True)
     config=state/"config.yaml"
     if not config.exists():
         config.write_text("mixed-port: 17890\nallow-lan: false\nbind-address: 127.0.0.1\nmode: rule\nlog-level: warning\nrules:\n  - MATCH,DIRECT\n")
         config.chmod(0o600)
-    unit("mihomo",[BIN/"mihomo","-d",state,"-f",config],state)
+    mihomo.prepare_socket_directory()
+    unit("mihomo", [BIN/"mihomo", "-d", state, "-f", config, "-ext-ctl-unix", mihomo.SOCKET], state)
+    if restart:
+        run(service_command("mihomo", "restart"))
     print("Mihomo установлен. Импортируйте собственный YAML перед запуском. По умолчанию DIRECT.")
 
 def normalize_proxy(raw):
@@ -171,6 +177,7 @@ def main():
     p=sub.add_parser("install"); p.add_argument("component",choices=["all","torrserver","lampa","mihomo"])
     p.add_argument("--reuse-installed", action="store_true", help="использовать ранее скачанные бинарники")
     p=sub.add_parser("proxy-config"); p.add_argument("path")
+    sub.add_parser("serve-lampa")
     for command in ("status", "check-update", "update", "update-token", "auto-update"):
         p = sub.add_parser(command)
         if command == "auto-update":
@@ -190,6 +197,9 @@ def main():
             raise RuntimeError("Не удалось установить компоненты: " + ", ".join(failures))
     elif a.cmd=="proxy-config": proxy_config(a.path)
     elif a.cmd=="status": status()
+    elif a.cmd == "serve-lampa":
+        from lampa import serve
+        serve(DATA / "web/lampa")
     elif a.cmd == "update-token": updater.set_token()
     elif a.cmd == "auto-update":
         if a.state == "on":

@@ -8,7 +8,10 @@ from pathlib import Path
 import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, Gdk, GLib, Pango
-from core import VERSION, load_settings, save_settings, browser_command, available, service_command, valid_url
+from core import CONFIG, VERSION, load_settings, save_settings, browser_command, browser_profile, available, service_command, valid_url
+import desktop
+import lampa
+import mihomo
 import remote
 import wireguard
 
@@ -26,6 +29,11 @@ button.tile.primary:focus { border-color: #78f3cf; background-color: #2b786b; }
 .tile-sub { color: #c0cddd; font-size: 14px; }
 button.small { color: white; background-image: none; background-color: #25334b; border-radius: 10px; padding: 10px; }
 button.small:focus { border: 2px solid #78f3cf; }
+dialog button { color: #ffffff; background-image: none; background-color: #25334b; }
+dialog button:hover, dialog button:focus { color: #ffffff; background-color: #284354; border-color: #78f3cf; }
+dialog button:disabled { color: #a6b6cc; background-color: #202c41; }
+button.tile.compact { padding: 4px; border-radius: 12px; }
+.shortcut-title { font-size: 19px; font-weight: 700; }
 entry { color: #eaf3ff; background: #222f45; }
 """
 class Launcher(Gtk.Window):
@@ -34,6 +42,7 @@ class Launcher(Gtk.Window):
         self.set_default_size(1100, 650)
         self.settings = load_settings()
         self.buttons = []
+        self.apps = desktop.Applications()
         self.remote = None
         self.wg_profiles = []
         self.wg_reading = False
@@ -50,6 +59,12 @@ class Launcher(Gtk.Window):
         brand.pack_start(self.label("Ваш домашний кинотеатр", "sub"), False, False, 0)
         header.pack_start(brand, True, True, 0)
         self.clock = self.label("", "clock")
+        self.vpn_button = Gtk.Button(label="VPN")
+        self.vpn_button.get_style_context().add_class("small")
+        self.vpn_button.set_tooltip_text("Выбор сервера Mihomo")
+        self.vpn_button.connect("clicked", lambda _: self.vpn_dialog())
+        self.vpn_button.set_valign(Gtk.Align.CENTER)
+        header.pack_end(self.vpn_button, False, False, 0)
         header.pack_end(self.clock, False, False, 0)
         root.pack_start(header, False, False, 0)
         self.status = self.label("", "sub")
@@ -60,12 +75,15 @@ class Launcher(Gtk.Window):
         grid = Gtk.Grid(column_homogeneous=True, row_homogeneous=True, column_spacing=15, row_spacing=15)
         root.pack_start(grid, True, True, 0)
         tiles = [
-            ("video-display", "Lampa", "Каталог фильмов", lambda: self.web(self.settings["lampa_url"], True), True),
+            ("video-display", "Lampa", "Каталог фильмов", self.open_lampa, True),
             ("web-browser", "Браузер", "Интернет и поиск", lambda: self.web(self.settings["browser_home"]), False),
-            ("applications-multimedia", "Kodi", "Медиатека и IPTV", lambda: self.run(["kodi", "-fs"]), False),
+            ("applications-multimedia", "Kodi", "Медиатека и IPTV",
+             lambda: self.native("kodi", ["kodi", "-fs"], ("kodi", "kodi.bin"), check_process=True), False),
             ("media-playback-start", "VLC / MPV", "Открыть файл или поток", self.player, False),
-            ("folder-videos", "Файлы", "Фильмы и накопители", lambda: self.run(["thunar", str(Path.home())]), False),
-            ("network-server", "TorrServer", "Локальный сервер", lambda: self.web("http://127.0.0.1:8090/"), False),
+            ("folder-videos", "Файлы", "Фильмы и накопители",
+             lambda: self.native("thunar", ["thunar", str(Path.home())], ("thunar",)), False),
+            ("network-server", "TorrServer", "Локальный сервер",
+             lambda: self.web("http://127.0.0.1:8090/", True, "torrserver"), False),
             ("network-vpn", "Сеть и пульт", "WireGuard, Mihomo, смартфон", self.network_dialog, False),
             ("preferences-system", "Настройки", "Сеть, службы, приложения", self.options, False),
             ("system-shutdown", "Питание", "Сон и выключение", self.power, False),
@@ -78,13 +96,25 @@ class Launcher(Gtk.Window):
             b.set_valign(Gtk.Align.CENTER)
             b.set_halign(Gtk.Align.CENTER)
             image = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.DIALOG)
-            image.set_pixel_size(46)
+            image.set_pixel_size(26 if i == 1 else 46)
             b.pack_start(image, False, False, 0)
             b.pack_start(self.label(title, "tile-title"), False, False, 0)
-            b.pack_start(self.label(sub, "tile-sub"), False, False, 0)
+            if i != 1:
+                b.pack_start(self.label(sub, "tile-sub"), False, False, 0)
             btn.add(b)
             btn.connect("clicked", lambda _, func=callback: func())
-            grid.attach(btn, i % 3, i // 3, 1, 1)
+            if i == 1:
+                btn.get_style_context().add_class("compact")
+                browser = Gtk.Grid(column_homogeneous=True, row_homogeneous=True,
+                                   column_spacing=7, row_spacing=7)
+                browser.attach(btn, 0, 0, 2, 1)
+                self.youtube = self.shortcut("YouTube", lambda: self.web("https://www.youtube.com/", True, "youtube"))
+                self.hdrezka = self.shortcut("HDRezka", self.open_hdrezka)
+                browser.attach(self.youtube, 0, 1, 1, 1)
+                browser.attach(self.hdrezka, 1, 1, 1, 1)
+                grid.attach(browser, 1, 0, 1, 1)
+            else:
+                grid.attach(btn, i % 3, i // 3, 1, 1)
             self.buttons.append(btn)
         root.pack_end(self.label("↑ ↓ ← →  Навигация     OK / Enter  Выбор     Super+Home  Главное меню     F11  Полноэкранный режим", "sub"), False, False, 0)
         self.refresh()
@@ -99,6 +129,30 @@ class Launcher(Gtk.Window):
         l = Gtk.Label(label=text)
         l.get_style_context().add_class(style)
         return l
+
+    def shortcut(self, title, action):
+        button = Gtk.Button()
+        for style in ("tile", "compact"):
+            button.get_style_context().add_class(style)
+        button.add(self.label(title, "shortcut-title"))
+        button.connect("clicked", lambda _: action())
+        return button
+
+    def open_hdrezka(self):
+        if self.settings["hdrezka_url"]:
+            self.web(self.settings["hdrezka_url"], True, "hdrezka")
+        else:
+            self.options(focus_url="hdrezka_url")
+
+    def open_lampa(self):
+        url = self.settings["lampa_url"]
+        try:
+            desktop = lampa.desktop_url(url)
+            if desktop != url and not lampa.desktop_available(desktop):
+                desktop = url
+            self.web(desktop, True, "lampa")
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            self.message(str(exc))
     def refresh(self):
         self.clock.set_text(time.strftime("%H:%M"))
         self.status.set_text("TorrServer: " + ("в сети" if available(8090) else "нет соединения") +
@@ -341,11 +395,32 @@ class Launcher(Gtk.Window):
             return True
         if name in ("Left", "Right", "Up", "Down", "Home", "Return", "KP_Enter"):
             focus = self.get_focus()
+            if name == "Home":
+                self.buttons[0].grab_focus()
+                return True
+            if focus in (self.vpn_button, self.youtube, self.hdrezka):
+                if name in ("Return", "KP_Enter"):
+                    focus.clicked()
+                else:
+                    neighbors = {
+                        self.vpn_button: {"Down": self.buttons[2]},
+                        self.youtube: {"Left": self.buttons[0], "Right": self.hdrezka,
+                                       "Up": self.buttons[1], "Down": self.buttons[4]},
+                        self.hdrezka: {"Left": self.youtube, "Right": self.buttons[2],
+                                       "Up": self.buttons[1], "Down": self.buttons[4]},
+                    }
+                    neighbors[focus].get(name, focus).grab_focus()
+                return True
             i = self.buttons.index(focus) if focus in self.buttons else 0
             if name in ("Return", "KP_Enter"):
                 self.buttons[i].clicked()
                 return True
-            if name == "Home": i = 0
+            if name == "Up" and i < 3:
+                self.vpn_button.grab_focus()
+                return True
+            if (name, i) in (("Down", 1), ("Up", 4)):
+                self.youtube.grab_focus()
+                return True
             if name == "Left": i = i-1 if i%3 else i
             if name == "Right": i = i+1 if i%3 != 2 else i
             if name == "Up": i = max(0, i-3) if i>=3 else i
@@ -361,21 +436,50 @@ class Launcher(Gtk.Window):
             subprocess.Popen(args, start_new_session=True)
         except OSError as e:
             self.message("Не удалось запустить: " + str(e))
-    def web(self, url, app=False):
+
+    def native(self, key, args, classes, check_process=False):
+        self.application(key, args, lambda window: desktop.app_window(window, classes),
+                         classes if check_process else ())
+
+    def application(self, key, args, match, processes=()):
+        try:
+            self.apps.launch(key, args, match, processes)
+        except OSError as exc:
+            self.message("Не удалось запустить: " + str(exc))
+
+    def terminal(self, key, title, *args):
+        command = str(Path.home() / ".local/bin/lumibox-components")
+        self.application(key, ["xfce4-terminal", "--disable-server", "--hold", "--title=" + title,
+                               "--execute", command, *args],
+                         lambda window: window.product == "xfce4-terminal" and window.title == title)
+
+    def web(self, url, app=False, key="browser"):
         # Local server pages must remain reachable without a VPN.
         proxy = self.settings["proxy"] and not url.startswith("http://127.0.0.1:8090")
         if proxy and not available(17890):
             self.message("Прокси выбран, но Mihomo не запущен. Включите службу или выберите прямое соединение.")
             return
-        try: self.run(browser_command(url, proxy, app))
-        except (ValueError, RuntimeError) as e: self.message(str(e))
+        try:
+            command = browser_command(url, proxy, app)
+            if app:
+                instance = desktop.browser_instance(url)
+                self.application(key, command, lambda window: window.instance == instance)
+            else:
+                profiles = (browser_profile(False), browser_profile(True))
+                self.application("browser", command,
+                                 lambda window: any(desktop.browser_profile(window, profile) for profile in profiles))
+        except (ValueError, RuntimeError) as e:
+            self.message(str(e))
     def player(self):
         if shutil.which("vlc"):
-            self.run(["vlc"])
+            self.native("vlc", ["vlc"], ("vlc",), check_process=True)
         elif shutil.which("mpv"):
+            if self.apps.existing("mpv", lambda window: desktop.app_window(window, ("mpv",)), ("mpv",)):
+                return
             d = Gtk.FileChooserDialog(title="Открыть видео", parent=self, action=Gtk.FileChooserAction.OPEN)
             d.add_buttons("Отмена", Gtk.ResponseType.CANCEL, "Открыть", Gtk.ResponseType.OK)
-            if d.run() == Gtk.ResponseType.OK: self.run(["mpv", "--fs", "--", d.get_filename()])
+            if d.run() == Gtk.ResponseType.OK:
+                self.native("mpv", ["mpv", "--fs", "--", d.get_filename()], ("mpv",), check_process=True)
             d.destroy()
         else: self.message("Установите VLC или MPV.")
     def action(self, key, verb):
@@ -399,9 +503,9 @@ class Launcher(Gtk.Window):
         b.get_style_context().add_class("small")
         b.connect("clicked", lambda _: fn())
         area.pack_start(b, False, False, 0)
-    def proxy_dialog(self):
-        d, area = self.dialog("Прокси браузера")
-        area.pack_start(self.label("Mihomo • локальный HTTP-порт 17890", "sub"), False, False, 0)
+        return b
+
+    def proxy_switch(self, area):
         switch = Gtk.CheckButton(label="Использовать прокси для новых окон Chromium")
         switch.set_active(self.settings["proxy"])
         def changed(w):
@@ -409,6 +513,88 @@ class Launcher(Gtk.Window):
             save_settings(self.settings); self.refresh()
         switch.connect("toggled", changed)
         area.pack_start(switch, False, False, 0)
+
+    def vpn_dialog(self):
+        d, area = self.dialog("VPN · Mihomo")
+        status = self.label("", "sub")
+        status.set_line_wrap(True)
+        area.pack_start(status, False, False, 0)
+        groups, servers = Gtk.ComboBoxText(), Gtk.ComboBoxText()
+        for label, combo in (("Группа", groups), ("Сервер", servers)):
+            area.pack_start(self.label(label, "sub"), False, False, 0)
+            area.pack_start(combo, False, False, 0)
+        self.proxy_switch(area)
+        choices = {}
+        closed = False
+
+        def display_servers(*_):
+            servers.remove_all()
+            name = groups.get_active_id()
+            if name in choices:
+                active, options = choices[name]
+                for option in options:
+                    servers.append(option, option)
+                if not active or not servers.set_active_id(active):
+                    servers.set_active(0)
+            apply.set_sensitive(servers.get_active_id() is not None)
+
+        def task(group=None, server=None):
+            apply.set_sensitive(False)
+            refresh.set_sensitive(False)
+            groups.set_sensitive(False)
+            servers.set_sensitive(False)
+            status.set_text("Чтение настроек Mihomo…" if not group else "Переключение сервера…")
+
+            def finish(result, error):
+                if closed:
+                    return
+                refresh.set_sensitive(True)
+                groups.set_sensitive(True)
+                servers.set_sensitive(True)
+                if error:
+                    status.set_text(error)
+                    display_servers()
+                    return
+                previous = groups.get_active_id()
+                choices.clear()
+                choices.update(result)
+                groups.remove_all()
+                for name in choices:
+                    groups.append(name, name)
+                if not previous or not groups.set_active_id(previous):
+                    groups.set_active(0)
+                display_servers()
+                if not result:
+                    status.set_text("Нет групп ручного выбора. Импортируйте YAML Mihomo с группой типа select.")
+                elif group:
+                    status.set_text(f"{group} · {result.get(group, (server, []))[0]}")
+                else:
+                    status.set_text("Выберите группу и сервер.")
+
+            def worker():
+                try:
+                    if group and server:
+                        mihomo.select(group, server)
+                    GLib.idle_add(finish, mihomo.selectors(), "")
+                except RuntimeError as exc:
+                    GLib.idle_add(finish, {}, str(exc))
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        apply = self.small(area, "Переключить сервер", lambda: task(groups.get_active_id(), servers.get_active_id()))
+        refresh = self.small(area, "Обновить список", task)
+        self.small(area, "Прокси браузера · запуск и импорт YAML", self.proxy_dialog)
+        groups.connect("changed", display_servers)
+        d.show_all()
+        task()
+        d.run()
+        closed = True
+        d.destroy()
+
+    def proxy_dialog(self):
+        d, area = self.dialog("Прокси браузера")
+        area.pack_start(self.label("Mihomo • локальный HTTP-порт 17890", "sub"), False, False, 0)
+        self.proxy_switch(area)
         self.small(area, "Запустить Mihomo", lambda: self.action("mihomo", "start"))
         self.small(area, "Остановить Mihomo", lambda: self.action("mihomo", "stop"))
         self.small(area, "Импорт конфигурации YAML", self.import_proxy)
@@ -419,29 +605,52 @@ class Launcher(Gtk.Window):
         d.add_buttons("Отмена", Gtk.ResponseType.CANCEL, "Импортировать", Gtk.ResponseType.OK)
         if d.run() == Gtk.ResponseType.OK:
             filename = d.get_filename(); d.destroy()
-            self.run(["xfce4-terminal", "--hold", "--execute", str(Path.home()/".local/bin/lumibox-components"), "proxy-config", filename])
+            self.terminal("mihomo-import", "LumiBox · Импорт Mihomo", "proxy-config", filename)
         else: d.destroy()
-    def options(self):
+    def options(self, focus_url=None):
         d, area = self.dialog("Настройки LumiBox " + VERSION)
-        for key, title in (("lampa_url", "Адрес Lampa"), ("browser_home", "Стартовая страница браузера")):
-            area.pack_start(self.label(title, "sub"), False, False, 0)
-            e = Gtk.Entry(); e.set_text(self.settings[key])
-            area.pack_start(e, False, False, 0)
-            def commit(_, k=key, field=e):
-                if not valid_url(field.get_text()):
-                    self.message("Укажите правильный HTTP/HTTPS адрес."); return
-                self.settings[k] = field.get_text(); save_settings(self.settings)
-            self.small(area, "Сохранить " + title.lower(), lambda f=commit: f(None))
-        self.small(area, "Сеть / Wi-Fi", lambda: self.run(["nm-connection-editor"]))
+        links = Gtk.Grid(row_spacing=6, column_spacing=10)
+        area.pack_start(links, False, False, 0)
+        fields = {}
+        for row, (key, title) in enumerate((
+            ("lampa_url", "Адрес Lampa"), ("browser_home", "Стартовая страница браузера"),
+            ("hdrezka_url", "Адрес HDRezka"),
+        )):
+            field = Gtk.Entry(hexpand=True)
+            field.set_text(self.settings[key])
+            if key == "hdrezka_url":
+                field.set_placeholder_text("https://…")
+            label = self.label(title, "sub")
+            label.set_xalign(0)
+            links.attach(label, 0, row, 1, 1)
+            links.attach(field, 1, row, 1, 1)
+            fields[key] = field
+
+        def commit():
+            values = {key: field.get_text().strip() for key, field in fields.items()}
+            if any(not valid_url(value) for key, value in values.items() if key != "hdrezka_url" or value):
+                self.message("Укажите правильный HTTP/HTTPS адрес.")
+                return
+            self.settings.update(values)
+            save_settings(self.settings)
+            d.response(Gtk.ResponseType.CLOSE)
+
+        self.small(area, "Сохранить адреса", commit)
+        self.small(area, "Сеть / Wi-Fi", lambda: self.native("network-editor", ["nm-connection-editor"],
+                                                           ("nm-connection-editor",)))
         self.small(area, "Перезапустить TorrServer", lambda: self.action("torrserver", "restart"))
-        self.small(area, "Обновление компонентов / диагностика", lambda: self.run(["xfce4-terminal", "--hold", "--execute", str(Path.home()/".local/bin/lumibox-components"), "status"]))
+        self.small(area, "Обновление компонентов / диагностика",
+                   lambda: self.terminal("diagnostics", "LumiBox · Диагностика", "status"))
         self.small(area, "Обновление LumiBox", self.update_dialog)
-        self.small(area, "RustDesk (если установлен)", lambda: self.run(["rustdesk"]))
+        self.small(area, "RustDesk (если установлен)", lambda: self.native("rustdesk", ["rustdesk"], ("rustdesk",)))
         self.small(area, "Рабочий стол Linux", lambda: (d.response(Gtk.ResponseType.CLOSE), self.iconify()))
-        d.show_all(); d.run(); d.destroy()
+        d.show_all()
+        if focus_url:
+            fields[focus_url].grab_focus()
+        d.run()
+        d.destroy()
     def update_dialog(self):
         d, area = self.dialog("Обновление LumiBox")
-        command = str(Path.home() / ".local/bin/lumibox-components")
         for label, args in (
             ("Сохранить токен GitHub для релизов", ["update-token"]),
             ("Проверить обновления", ["check-update"]),
@@ -449,7 +658,7 @@ class Launcher(Gtk.Window):
             ("Включить ежедневное автообновление", ["auto-update", "on"]),
             ("Выключить автообновление", ["auto-update", "off"]),
         ):
-            self.small(area, label, lambda a=args: self.run(["xfce4-terminal", "--hold", "--execute", command, *a]))
+            self.small(area, label, lambda a=args, title=label: self.terminal("-".join(a), "LumiBox · " + title, *a))
         d.show_all()
         d.run()
         d.destroy()
@@ -463,7 +672,23 @@ class Launcher(Gtk.Window):
             self.small(area, label, lambda v=verb,l=label: confirm(v,l))
         d.show_all(); d.run(); d.destroy()
 
+def main():
+    import fcntl
+
+    CONFIG.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (CONFIG / "launcher.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if shutil.which("wmctrl"):
+                subprocess.run(["wmctrl", "-F", "-a", "LumiBox"], timeout=2, check=False)
+            return
+        css = Gtk.CssProvider()
+        css.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        Launcher()
+        Gtk.main()
+
+
 if __name__ == "__main__":
-    css = Gtk.CssProvider(); css.load_from_data(CSS)
-    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-    Launcher(); Gtk.main()
+    main()

@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 HOME = Path.home()
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "lumibox"
 DATA = Path(os.environ.get("XDG_DATA_HOME", HOME / ".local/share")) / "lumibox"
@@ -15,6 +15,7 @@ DEFAULTS = {
     "lampa_url": "http://127.0.0.1:8765/",
     "proxy": False,
     "browser_home": "https://www.google.com/",
+    "hdrezka_url": "",
     "release_repo": "ToxaSM/LumiBox",
     "wireguard_uuid": "",
     "remote_interface": "",
@@ -43,6 +44,8 @@ def load_settings():
     for key in ("lampa_url", "browser_home"):
         if not valid_url(settings[key]):
             settings[key] = DEFAULTS[key]
+    if not valid_url(settings["hdrezka_url"]):
+        settings["hdrezka_url"] = ""
     return settings
 
 def save_settings(settings):
@@ -64,6 +67,11 @@ def available(port):
     except OSError:
         return False
 
+
+def browser_profile(proxy=False):
+    return DATA / ("browser-proxy" if proxy else "browser-direct")
+
+
 def browser_command(url, proxy=False, app=False, browser=None):
     if not valid_url(url):
         raise ValueError("Разрешены только HTTP/HTTPS адреса.")
@@ -71,7 +79,7 @@ def browser_command(url, proxy=False, app=False, browser=None):
     if not browser:
         raise RuntimeError("Установите Chromium.")
     # Separate direct/proxied sessions prevent Chromium reusing a process with different flags.
-    profile = DATA / ("browser-proxy" if proxy else "browser-direct")
+    profile = browser_profile(proxy)
     args = [browser, "--user-data-dir=" + str(profile), "--no-first-run",
             "--no-default-browser-check", "--start-maximized"]
     if proxy:
