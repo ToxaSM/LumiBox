@@ -76,6 +76,9 @@ class DesktopFeaturesTests(unittest.TestCase):
         self.assertIn(b"fetch('/__lumibox/close'", patched)
         self.assertEqual(lampa.desktop_url("http://127.0.0.1:8765/"),
                          "http://127.0.0.1:8765/lumibox-tv/")
+        self.assertEqual(desktop.browser_instance("http://127.0.0.1:8765/lumibox-tv/"),
+                         "127.0.0.1__lumibox-tv")
+        self.assertEqual(desktop.browser_instance("https://www.youtube.com/"), "www.youtube.com")
         self.assertEqual(lampa.desktop_url("https://example.test/"), "https://example.test/")
         with patch.object(lampa, "windows", return_value=iter(["0x01000001"])), \
                 patch.object(lampa.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="42")) as run:

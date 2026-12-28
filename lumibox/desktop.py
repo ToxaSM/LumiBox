@@ -29,7 +29,8 @@ def windows():
 
 def browser_instance(url):
     endpoint = urlsplit(url)
-    return (endpoint.hostname + "_" + (endpoint.path or "/").replace("/", "_")).lower()
+    app_name = endpoint.hostname + "_" + (endpoint.path or "/")
+    return re.sub(r'[<>:"/\\|?*]', "_", app_name).strip("_").lower()
 
 
 def browser_profile(window, profile):
