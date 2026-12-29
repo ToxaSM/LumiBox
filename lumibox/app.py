@@ -77,6 +77,8 @@ class Launcher(Gtk.Window):
         self.normal_animations = Gtk.Settings.get_default().get_property("gtk-enable-animations")
         self.cinema_busy = False
         self.refresh_count = 0
+        self.vpn_polling = False
+        self.vpn_route = None
         self.buttons = []
         self.apps = desktop.Applications()
         self.app_updates_active = False
@@ -135,7 +137,10 @@ class Launcher(Gtk.Window):
             shortcuts.pack_start(button, False, False, 0)
             self.header_actions.append(button)
         controls.pack_start(shortcuts, False, False, 0)
-        self.vpn_button = Gtk.Button(label="VPN")
+        self.vpn_button = Gtk.Button(label="VPN · выкл.")
+        self.vpn_icon = Gtk.Image.new_from_icon_name("network-vpn-symbolic", Gtk.IconSize.MENU)
+        self.vpn_button.set_image(self.vpn_icon)
+        self.vpn_button.set_always_show_image(True)
         self.vpn_button.get_style_context().add_class("small")
         self.vpn_button.set_tooltip_text("Выбор сервера Mihomo")
         self.vpn_button.connect("clicked", lambda _: self.vpn_dialog())
@@ -369,10 +374,52 @@ class Launcher(Gtk.Window):
             self.indicator(key, active, title, "в сети" if active else "локальная служба недоступна")
         proxy = self.settings["proxy"] and available(17890)
         self.indicator("proxy", proxy, "Прокси", "включён в браузере" if proxy else "прямое соединение")
+        self.refresh_vpn(proxy)
         if not self.settings["low_power"] or self.refresh_count % 3 == 0:
             self.poll_wireguard()
         self.refresh_count += 1
         return True
+
+    def refresh_vpn(self, reachable, force=False, poll=True):
+        enabled = self.settings["proxy"]
+        if not enabled or not reachable:
+            self.vpn_route = None
+        if poll and enabled and reachable and not self.vpn_polling and (force or self.refresh_count % 3 == 0):
+            self.vpn_polling = True
+
+            def finish(route):
+                self.vpn_polling = False
+                if self.settings["proxy"]:
+                    self.vpn_route = route
+                    self.refresh_vpn(available(17890), poll=False)
+
+            def worker():
+                try:
+                    route = mihomo.browser_route()
+                except RuntimeError:
+                    route = ""
+                GLib.idle_add(finish, route)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        route = self.vpn_route
+        if not enabled:
+            label, detail, active = "выкл.", "Прокси Chromium выключен", False
+        elif not reachable:
+            label, detail, active = "недоступен", "Служба Mihomo не отвечает", False
+        elif route in ("DIRECT", "PASS"):
+            label, detail, active = "выкл.", f"Маршрут по умолчанию: {route}", False
+        elif route in ("REJECT", "REJECT-DROP"):
+            label, detail, active = "выкл.", f"Маршрут по умолчанию: {route}", False
+        elif route:
+            label, detail, active = "вкл.", f"Маршрут по умолчанию: {route}", True
+        else:
+            label, detail, active = "прокси", "Прокси Chromium включён. Маршрут не определён.", False
+        style = self.vpn_icon.get_style_context()
+        style.remove_class("state-down" if active else "state-up")
+        style.add_class("state-up" if active else "state-down")
+        self.vpn_button.set_label("VPN · " + label)
+        self.vpn_button.set_tooltip_text(detail + " · для новых окон Chromium")
 
     def indicator(self, key, active, label, detail=""):
         icon, text = self.indicators[key]
@@ -776,11 +823,13 @@ class Launcher(Gtk.Window):
         def changed(w):
             self.settings["proxy"] = w.get_active()
             save_settings(self.settings); self.refresh()
+            self.refresh_vpn(self.settings["proxy"] and available(17890), force=True)
         switch.connect("toggled", changed)
         area.pack_start(switch, False, False, 0)
 
     def vpn_dialog(self):
         d, area = self.dialog("VPN · Mihomo")
+        d.set_default_size(710, 460)
         status = self.label("", "sub")
         status.set_line_wrap(True)
         area.pack_start(status, False, False, 0)
@@ -789,30 +838,51 @@ class Launcher(Gtk.Window):
             area.pack_start(self.label(label, "sub"), False, False, 0)
             area.pack_start(combo, False, False, 0)
         self.proxy_switch(area)
+        sort = Gtk.CheckButton(label="Сортировать по задержке", active=True)
+        area.pack_start(sort, False, False, 0)
+        ping_status = self.label("", "sub")
+        area.pack_start(ping_status, False, False, 0)
         choices = {}
+        results = {}
+        cancelled = threading.Event()
+        checking = False
+        loading = False
         closed = False
 
         def display_servers(*_):
+            selected = servers.get_active_id()
             servers.remove_all()
             name = groups.get_active_id()
             if name in choices:
                 active, options = choices[name]
-                for option in options:
-                    servers.append(option, option)
-                if not active or not servers.set_active_id(active):
+                timings = results.get(name, {})
+                ordered = mihomo.order_by_delay(options, timings) if sort.get_active() else options
+                for option in ordered:
+                    suffix = ""
+                    if option in timings:
+                        value = timings[option]
+                        suffix = f" · {value} мс" if value is not None else " · нет ответа"
+                    servers.append(option, option + suffix)
+                if not ((selected and servers.set_active_id(selected)) or (active and servers.set_active_id(active))):
                     servers.set_active(0)
-            apply.set_sensitive(servers.get_active_id() is not None)
+            apply.set_sensitive(not loading and servers.get_active_id() is not None)
+            ping.set_sensitive(not cancelled.is_set() if checking else not loading and name in choices)
 
         def task(group=None, server=None):
+            nonlocal loading
+            loading = True
             apply.set_sensitive(False)
             refresh.set_sensitive(False)
+            ping.set_sensitive(checking)
             groups.set_sensitive(False)
             servers.set_sensitive(False)
             status.set_text("Чтение настроек Mihomo…" if not group else "Переключение сервера…")
 
             def finish(result, error):
+                nonlocal loading
                 if closed:
                     return
+                loading = False
                 refresh.set_sensitive(True)
                 groups.set_sensitive(True)
                 servers.set_sensitive(True)
@@ -833,6 +903,7 @@ class Launcher(Gtk.Window):
                     status.set_text("Нет групп ручного выбора. Импортируйте YAML Mihomo с группой типа select.")
                 elif group:
                     status.set_text(f"{group} · {result.get(group, (server, []))[0]}")
+                    self.refresh_vpn(self.settings["proxy"] and available(17890), force=True)
                 else:
                     status.set_text("Выберите группу и сервер.")
 
@@ -846,14 +917,56 @@ class Launcher(Gtk.Window):
 
             threading.Thread(target=worker, daemon=True).start()
 
+        def ping_group():
+            nonlocal checking
+            if checking:
+                cancelled.set()
+                ping.set_sensitive(False)
+                return
+            name = groups.get_active_id()
+            if name not in choices:
+                return
+            options = list(dict.fromkeys(choices[name][1]))
+            checking = True
+            cancelled.clear()
+            ping.set_label("Отменить проверку")
+            ping_status.set_text(f"{name} · 0 из {len(options)}")
+
+            def progress(count, total):
+                if not closed:
+                    ping_status.set_text(f"{name} · проверено {count} из {total}")
+
+            def finish(measured):
+                nonlocal checking
+                if closed:
+                    return
+                checking = False
+                ping.set_label("Проверить пинг группы")
+                results.setdefault(name, {}).update(measured)
+                available_count = sum(delay is not None for delay in measured.values())
+                ping_status.set_text(f"{name} · ответили {available_count} из {len(measured)}"
+                                     + (" · проверка остановлена" if cancelled.is_set() else ""))
+                display_servers()
+
+            def worker():
+                measured = mihomo.measure(options, cancelled,
+                                          lambda count, total: GLib.idle_add(progress, count, total))
+                GLib.idle_add(finish, measured)
+
+            threading.Thread(target=worker, daemon=True).start()
+
         apply = self.small(area, "Переключить сервер", lambda: task(groups.get_active_id(), servers.get_active_id()))
         refresh = self.small(area, "Обновить список", task)
+        ping = self.small(area, "Проверить пинг группы", ping_group)
+        ping.set_tooltip_text("Задержка HTTPS через каждый сервер Mihomo")
         self.small(area, "Прокси браузера · запуск и импорт YAML", self.proxy_dialog)
         groups.connect("changed", display_servers)
+        sort.connect("toggled", display_servers)
         d.show_all()
         task()
         d.run()
         closed = True
+        cancelled.set()
         d.destroy()
 
     def proxy_dialog(self):

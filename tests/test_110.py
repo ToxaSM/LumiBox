@@ -35,6 +35,27 @@ import wireguard
 
 
 class DesktopFeaturesTests(unittest.TestCase):
+    def test_mihomo_delay_preserves_selection_and_sorts_failed_nodes_last(self):
+        names = ["slow", "missing", "fast", "pending"]
+        timings = {"slow": 102, "missing": None, "fast": 27}
+        self.assertEqual(mihomo.order_by_delay(names, timings), ["fast", "slow", "pending", "missing"])
+        with patch.object(mihomo, "request", return_value={"delay": 27}) as request:
+            self.assertEqual(mihomo.delay("A / B"), 27)
+            method, endpoint = request.call_args.args
+            self.assertEqual(method, "GET")
+            self.assertIn("/proxies/A%20%2F%20B/delay?", endpoint)
+            self.assertIn("expected=204", endpoint)
+        with patch.object(mihomo, "request", side_effect=RuntimeError):
+            self.assertIsNone(mihomo.delay("offline"))
+
+    def test_mihomo_browser_route_uses_match_and_follows_nested_group(self):
+        replies = [{"mode": "rule"}, {"rules": [{"type": "Match", "proxy": "VPN"}]},
+                   {"now": "Group"}, {"now": "DIRECT"}]
+        with patch.object(mihomo, "request", side_effect=replies):
+            self.assertEqual(mihomo.browser_route(), "DIRECT")
+        with patch.object(mihomo, "request", return_value={"mode": "direct"}):
+            self.assertEqual(mihomo.browser_route(), "DIRECT")
+
     def test_cinema_filters_and_uses_cached_results_if_offline(self):
         providers = []
         from urllib.parse import parse_qs, urlsplit

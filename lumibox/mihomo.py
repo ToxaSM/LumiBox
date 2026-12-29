@@ -3,7 +3,8 @@ import http.client
 import json
 import os
 import socket
-from urllib.parse import quote
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import quote, urlencode
 
 from core import DATA
 
@@ -11,6 +12,9 @@ CONTROL = DATA / "mihomo" / "control"
 SOCKET = CONTROL / "api.sock"
 MAX_RESPONSE = 4 * 1024 * 1024
 POSTER_GROUP = "LumiBox Posters"
+DELAY_URL = "https://www.gstatic.com/generate_204"
+DELAY_MS = 3000
+DELAY_WORKERS = 8
 
 
 def ensure_selector(config):
@@ -61,8 +65,8 @@ class Connection(http.client.HTTPConnection):
         self.sock = client
 
 
-def request(method, path, body=None):
-    connection = Connection("localhost", timeout=3)
+def request(method, path, body=None, timeout=3):
+    connection = Connection("localhost", timeout=timeout)
     try:
         headers = {"Content-Type": "application/json"} if body is not None else {}
         connection.request(method, path, body=body, headers=headers)
@@ -96,3 +100,60 @@ def selectors():
 def select(group, server):
     request("PUT", "/proxies/" + quote(group, safe=""),
             json.dumps({"name": server}, ensure_ascii=False).encode("utf-8"))
+
+
+def browser_route():
+    mode = request("GET", "/configs").get("mode", "").lower()
+    if mode == "direct":
+        return "DIRECT"
+    if mode == "global":
+        group = "GLOBAL"
+    else:
+        # A final MATCH is the default route for rule mode. Earlier rules may override it.
+        rules = request("GET", "/rules").get("rules", [])
+        group = next((rule.get("proxy") for rule in reversed(rules)
+                      if str(rule.get("type", "")).lower() == "match"), "")
+    if not group or group in ("DIRECT", "REJECT", "REJECT-DROP", "PASS"):
+        return group or ""
+    seen = set()
+    while group not in seen and len(seen) < 8:
+        seen.add(group)
+        route = request("GET", "/proxies/" + quote(group, safe="")).get("now")
+        if not route or route in ("DIRECT", "REJECT", "REJECT-DROP", "PASS"):
+            return route or group
+        group = route
+    return group
+
+
+def delay(server):
+    query = urlencode({"url": DELAY_URL, "timeout": DELAY_MS, "expected": "204"})
+    try:
+        value = request("GET", f"/proxies/{quote(server, safe='')}/delay?{query}",
+                        timeout=DELAY_MS / 1000 + 1)["delay"]
+        return value if type(value) is int and value > 0 else None
+    except (RuntimeError, KeyError, TypeError):
+        return None
+
+
+def measure(servers, cancelled, progress):
+    """Keep simultaneous checks bounded even with large provider subscriptions."""
+    results = {}
+    with ThreadPoolExecutor(max_workers=DELAY_WORKERS) as pool:
+        for start in range(0, len(servers), DELAY_WORKERS):
+            if cancelled.is_set():
+                break
+            batch = servers[start:start + DELAY_WORKERS]
+            results.update(zip(batch, pool.map(delay, batch)))
+            progress(len(results), len(servers))
+    return results
+
+
+def order_by_delay(servers, results):
+    # Sort measured routes first, preserve the provider's order for pending and failed routes.
+    def key(server):
+        delay_ms = results.get(server)
+        if delay_ms is not None:
+            return 0, delay_ms
+        return (2 if server in results else 1), 0
+
+    return sorted(servers, key=key)

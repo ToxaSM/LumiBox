@@ -26,7 +26,17 @@ with patch("wireguard.profiles", return_value=profiles), patch("remote.interface
     launcher.show_wireguard(profiles, "")
     assert len(launcher.buttons) == 6
     assert [button.get_tooltip_text() for button in launcher.header_actions] == ["Сеть и пульт", "Настройки", "Питание"]
-    assert launcher.vpn_button.get_label() == "VPN"
+    assert launcher.vpn_button.get_label().startswith("VPN · ")
+    with patch.dict(launcher.settings, {"proxy": True}):
+        launcher.vpn_route = "DIRECT"
+        launcher.refresh_vpn(True, poll=False)
+        assert launcher.vpn_button.get_label() == "VPN · выкл."
+        launcher.vpn_route = "sample"
+        launcher.refresh_vpn(True, poll=False)
+        assert launcher.vpn_button.get_label() == "VPN · вкл."
+        assert launcher.vpn_icon.get_style_context().has_class("state-up")
+        launcher.refresh_vpn(False, poll=False)
+        assert "недоступен" in launcher.vpn_button.get_label()
     assert launcher.youtube.get_parent() == launcher.hdrezka.get_parent()
     assert launcher.buttons[0].get_child().get_children()[0].get_pixbuf().get_width() == 34
     assert launcher.hdrezka.get_child().get_children()[0].get_pixbuf().get_width() == 32
