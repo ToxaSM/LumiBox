@@ -94,7 +94,8 @@ def player_command(url, low_power):
     if low_power:
         args += ["--profile=fast", "--gpu-api=opengl", "--vo=gpu,x11",
                  "--scale=bilinear", "--dscale=bilinear", "--cscale=bilinear",
-                 "--deband=no", "--interpolation=no", "--hwdec-codecs=h264,mpeg2video,vc1"]
+                 "--deband=no", "--interpolation=no", "--hwdec-codecs=h264,mpeg2video,vc1",
+                 "--vd-lavc-skiploopfilter=all"]
     return [*args, "--", url]
 
 

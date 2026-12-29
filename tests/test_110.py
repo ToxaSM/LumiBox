@@ -142,6 +142,7 @@ class DesktopFeaturesTests(unittest.TestCase):
         self.assertIn("--gpu-api=opengl", fast)
         self.assertIn("--scale=bilinear", fast)
         self.assertIn("--hwdec-codecs=h264,mpeg2video,vc1", fast)
+        self.assertIn("--vd-lavc-skiploopfilter=all", fast)
         self.assertNotIn("--profile=fast", regular)
         self.assertEqual(fast[-2:], ["--", stream])
 

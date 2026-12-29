@@ -1067,7 +1067,8 @@ class Launcher(Gtk.Window):
         area.pack_start(features, False, False, 0)
         lite = Gtk.CheckButton(label="Режим старого железа")
         lite.set_active(self.settings["low_power"])
-        lite.set_tooltip_text("Отключает анимации и фоновый режим Chromium, реже проверяет WireGuard и облегчает вывод видео MPV")
+        lite.set_tooltip_text("Реже проверяет WireGuard, отключает анимации и фоновый режим Chromium. "
+                              "Упрощает вывод и отключает сглаживание блоков при программном декодировании видео в MPV.")
         def mode_changed(button):
             self.settings["low_power"] = button.get_active()
             save_settings(self.settings)
