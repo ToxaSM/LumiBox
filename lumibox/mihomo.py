@@ -65,6 +65,12 @@ class Connection(http.client.HTTPConnection):
         self.sock = client
 
 
+class APIError(RuntimeError):
+    def __init__(self, status):
+        super().__init__(f"Mihomo ответил HTTP {status}.")
+        self.status = status
+
+
 def request(method, path, body=None, timeout=3):
     connection = Connection("localhost", timeout=timeout)
     try:
@@ -74,7 +80,7 @@ def request(method, path, body=None, timeout=3):
         if response.status == 204:
             return None
         if response.status != 200:
-            raise RuntimeError(f"Mihomo ответил HTTP {response.status}.")
+            raise APIError(response.status)
         data = response.read(MAX_RESPONSE + 1)
         if len(data) > MAX_RESPONSE:
             raise RuntimeError("Слишком большой ответ Mihomo.")
@@ -118,17 +124,26 @@ def browser_route():
     seen = set()
     while group not in seen and len(seen) < 8:
         seen.add(group)
-        route = request("GET", "/proxies/" + quote(group, safe="")).get("now")
+        try:
+            route = request("GET", "/proxies/" + quote(group, safe="")).get("now")
+        except APIError as exc:
+            # Provider-only nodes are not always exposed as standalone proxies.
+            if exc.status == 404:
+                return group
+            raise
         if not route or route in ("DIRECT", "REJECT", "REJECT-DROP", "PASS"):
             return route or group
         group = route
     return group
 
 
-def delay(server):
+def delay(server, provider=None):
     query = urlencode({"url": DELAY_URL, "timeout": DELAY_MS, "expected": "204"})
+    node = quote(server, safe="")
+    path = (f"/providers/proxies/{quote(provider, safe='')}/{node}/healthcheck" if provider
+            else f"/proxies/{node}/delay")
     try:
-        value = request("GET", f"/proxies/{quote(server, safe='')}/delay?{query}",
+        value = request("GET", f"{path}?{query}",
                         timeout=DELAY_MS / 1000 + 1)["delay"]
         return value if type(value) is int and value > 0 else None
     except (RuntimeError, KeyError, TypeError):
@@ -138,12 +153,26 @@ def delay(server):
 def measure(servers, cancelled, progress):
     """Keep simultaneous checks bounded even with large provider subscriptions."""
     results = {}
+    providers = {}
+    try:
+        for name, provider in request("GET", "/providers/proxies").get("providers", {}).items():
+            if provider.get("vehicleType") == "Compatible":
+                continue
+            for entry in provider.get("proxies", []):
+                if entry.get("name"):
+                    providers.setdefault(entry["name"], name)
+    except RuntimeError:
+        pass
+
+    def measure_one(name):
+        return delay(name, providers.get(name))
+
     with ThreadPoolExecutor(max_workers=DELAY_WORKERS) as pool:
         for start in range(0, len(servers), DELAY_WORKERS):
             if cancelled.is_set():
                 break
             batch = servers[start:start + DELAY_WORKERS]
-            results.update(zip(batch, pool.map(delay, batch)))
+            results.update(zip(batch, pool.map(measure_one, batch)))
             progress(len(results), len(servers))
     return results
 

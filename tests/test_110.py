@@ -55,6 +55,29 @@ class DesktopFeaturesTests(unittest.TestCase):
             self.assertEqual(mihomo.browser_route(), "DIRECT")
         with patch.object(mihomo, "request", return_value={"mode": "direct"}):
             self.assertEqual(mihomo.browser_route(), "DIRECT")
+        replies = [{"mode": "global"}, {"now": "Provider node"}, mihomo.APIError(404)]
+        with patch.object(mihomo, "request", side_effect=replies):
+            self.assertEqual(mihomo.browser_route(), "Provider node")
+
+    def test_mihomo_checks_subscription_nodes_via_their_provider(self):
+        from threading import Event
+
+        provider_list = {"providers": {
+            "Source / A": {"vehicleType": "HTTP", "proxies": [{"name": "Node A"}]},
+            "default": {"vehicleType": "Compatible", "proxies": [{"name": "DIRECT"}]},
+        }}
+        def request(method, path, **kwargs):
+            if path == "/providers/proxies":
+                return provider_list
+            if path.startswith("/providers/proxies/Source%20%2F%20A/Node%20A/healthcheck?"):
+                return {"delay": 34}
+            if path.startswith("/proxies/DIRECT/delay?"):
+                return {"delay": 72}
+            raise AssertionError(path)
+
+        with patch.object(mihomo, "request", side_effect=request):
+            self.assertEqual(mihomo.measure(["DIRECT", "Node A"], Event(), Mock()),
+                             {"DIRECT": 72, "Node A": 34})
 
     def test_cinema_filters_and_uses_cached_results_if_offline(self):
         providers = []
