@@ -1,6 +1,7 @@
 """TMDB movie releases with a daily, bounded offline cache."""
 from dataclasses import dataclass
 from datetime import date, timedelta
+from http.client import HTTPException, HTTPSConnection
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,9 @@ CACHE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache")) / "lumibox/cinem
 KINDS = {"cinema": "2|3", "digital": "4"}
 TOKEN_FILE = CONFIG / "tmdb-token"
 TTL = 86400
+POSTER_HOST = "image.tmdb.org"
+MIHOMO_PORT = 17890
+POSTER_LIMIT = 320 * 1024
 
 
 @dataclass(frozen=True)
@@ -110,21 +114,49 @@ def poster_file(movie):
     return CACHE / movie.poster.lstrip("/") if movie.poster else None
 
 
+def read_poster(path):
+    # CONNECT keeps TLS validation for TMDB and uses Mihomo regardless of desktop proxy settings.
+    connection = HTTPSConnection("127.0.0.1", MIHOMO_PORT, timeout=7)
+    connection.set_tunnel(POSTER_HOST, 443)
+    try:
+        connection.request("GET", "/t/p/w185" + path, headers={"Host": POSTER_HOST, "User-Agent": "LumiBox"})
+        response = connection.getresponse()
+        if response.status != 200:
+            return b""
+        data = response.read(POSTER_LIMIT + 1)
+        return data if len(data) <= POSTER_LIMIT else b""
+    finally:
+        connection.close()
+
+
 def fetch_poster(movie):
     path = poster_file(movie)
     if path and not path.is_file():
         try:
-            data = read_url("https://image.tmdb.org/t/p/w185" + movie.poster, 320 * 1024)
+            data = read_poster(movie.poster)
             if data.startswith(b"\xff\xd8"):
                 atomic_write(path, data)
-        except (OSError, ValueError):
+        except (OSError, ValueError, HTTPException):
             pass
+
+
+def refresh_posters(catalog):
+    posters = {movie.poster: movie for entries in catalog.values() for movie in entries if movie.poster}
+    pending = [movie for movie in posters.values() if not poster_file(movie).is_file()]
+    if pending:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            list(pool.map(fetch_poster, pending))
+    for path in CACHE.glob("*.jpg"):
+        if f"/{path.name}" not in posters:
+            path.unlink(missing_ok=True)
+    return any(not poster_file(movie).is_file() for movie in posters.values())
 
 
 def refresh(region, force=False):
     existing, stamp = cached(region)
     if not force and existing and time.time() - stamp < TTL:
-        return existing, ""
+        pending = refresh_posters(existing)
+        return existing, "Часть постеров недоступна через Mihomo." if pending else ""
     try:
         with TOKEN_FILE.open(encoding="ascii") as stream:
             token = stream.read(604).strip()
@@ -136,13 +168,8 @@ def refresh(region, force=False):
         for kind, entries in result.items():
             data[kind] = [vars(movie) for movie in entries]
         atomic_write(CACHE / "catalog.json", json.dumps(data, ensure_ascii=False).encode("utf-8"))
-        posters = {movie.poster: movie for entries in result.values() for movie in entries if movie.poster}
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            list(pool.map(fetch_poster, posters.values()))
-        for path in CACHE.glob("*.jpg"):
-            if f"/{path.name}" not in posters:
-                path.unlink(missing_ok=True)
-        return result, ""
+        pending = refresh_posters(result)
+        return result, "Часть постеров недоступна через Mihomo." if pending else ""
     except FileNotFoundError:
         return existing, "Добавьте токен TMDB, чтобы загрузить киноновинки."
     except HTTPError as exc:

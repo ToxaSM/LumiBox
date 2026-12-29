@@ -10,6 +10,7 @@ from core import DATA
 CONTROL = DATA / "mihomo" / "control"
 SOCKET = CONTROL / "api.sock"
 MAX_RESPONSE = 4 * 1024 * 1024
+POSTER_GROUP = "LumiBox Posters"
 
 
 def ensure_selector(config):
@@ -87,7 +88,7 @@ def selectors():
     return {
         name: (group.get("now"), group["all"])
         for name, group in request("GET", "/proxies")["proxies"].items()
-        if group.get("type") == "Selector" and group.get("all")
+        if group.get("type") == "Selector" and group.get("all") and name != POSTER_GROUP
         and (name != "GLOBAL" or mode == "global")
     }
 

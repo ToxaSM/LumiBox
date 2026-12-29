@@ -223,6 +223,10 @@ class Launcher(Gtk.Window):
         GLib.timeout_add_seconds(8, self.restore_display_policy)
         self.refresh_cinema()
         GLib.timeout_add_seconds(3600, self.start_cinema_refresh)
+        try:
+            lampa.register_desktop()
+        except OSError as exc:
+            print(f"LumiBox: {exc}", flush=True)
         self.show_all()
         self.buttons[0].grab_focus()
         self.fullscreen()
@@ -283,6 +287,7 @@ class Launcher(Gtk.Window):
     def open_lampa(self):
         url = self.settings["lampa_url"]
         try:
+            lampa.register_desktop()
             desktop = lampa.desktop_url(url)
             if desktop != url and not lampa.desktop_available(desktop):
                 desktop = url
@@ -293,6 +298,7 @@ class Launcher(Gtk.Window):
     def open_movie(self, movie_id):
         url = self.settings["lampa_url"]
         try:
+            lampa.register_desktop()
             screen = lampa.desktop_url(url)
             if screen != url and lampa.desktop_available(screen, movies=True):
                 if self.settings["proxy"] and not available(17890):

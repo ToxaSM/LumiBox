@@ -50,22 +50,46 @@ class DesktopFeaturesTests(unittest.TestCase):
             root = Path(directory)
             def read(url, limit, token=""):
                 providers.append((url, bool(token)))
-                if url.startswith("https://image.tmdb.org"):
-                    return b"\xff\xd8example"
                 return json.dumps(fixture).encode()
             with patch.object(cinema, "CACHE", root / "cache"), \
                     patch.object(cinema, "TOKEN_FILE", root / "token"), \
-                    patch.object(cinema, "read_url", side_effect=read):
+                    patch.object(cinema, "read_url", side_effect=read), \
+                    patch.object(cinema, "read_poster", return_value=b"\xff\xd8example") as poster:
                 cinema.set_token("fake-catalog-token-for-test")
                 catalog, message = cinema.refresh("GB")
                 self.assertEqual(message, "")
                 self.assertEqual(catalog["cinema"][1].poster, "")
                 self.assertTrue(cinema.poster_file(catalog["digital"][0]).exists())
-                self.assertTrue(any("image.tmdb.org" in url and not auth for url, auth in providers))
+                poster.assert_called_once_with("/Poster123.jpg")
+                self.assertTrue(all(auth for _, auth in providers))
+                cinema.poster_file(catalog["digital"][0]).unlink()
+                cinema.refresh("GB")
+                self.assertEqual(poster.call_count, 2)
                 with patch.object(cinema, "read_url", side_effect=OSError("offline")):
                     same, message = cinema.refresh("GB", force=True)
                     self.assertEqual(same, catalog)
                     self.assertIn("сохранённый", message)
+
+    def test_poster_uses_https_tunnel_to_mihomo(self):
+        response = Mock(status=200)
+        response.read.return_value = b"\xff\xd8example"
+        with patch.object(cinema, "HTTPSConnection") as factory:
+            connection = factory.return_value
+            connection.getresponse.return_value = response
+            self.assertEqual(cinema.read_poster("/Poster123.jpg"), b"\xff\xd8example")
+            factory.assert_called_once_with("127.0.0.1", 17890, timeout=7)
+            connection.set_tunnel.assert_called_once_with("image.tmdb.org", 443)
+            connection.close.assert_called_once()
+
+    def test_native_player_only_accepts_local_torrserver_streams(self):
+        url = "http://127.0.0.1:8090/stream/video.mkv?link=abcd&index=1&play"
+        self.assertTrue(lampa.torrserver_stream(url))
+        for invalid in (
+            url.replace("127.0.0.1", "127.0.0.1.example.org"),
+            url.replace("8090", "9999"), url.replace("/stream/", "/settings/"),
+            url.replace("&play", "&preload"), "file:///tmp/video.mkv",
+        ):
+            self.assertFalse(lampa.torrserver_stream(invalid))
 
     def test_movie_handoff_only_serves_the_in_app_request_once(self):
         from threading import Thread

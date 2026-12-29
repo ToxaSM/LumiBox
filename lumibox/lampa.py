@@ -3,9 +3,11 @@ from functools import lru_cache, partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from http.client import HTTPConnection, HTTPException
 from io import BytesIO
+import json
 from pathlib import Path
 import os
 import re
+import shutil
 import subprocess
 import threading
 from urllib.parse import parse_qsl, urlencode, urlsplit
@@ -19,7 +21,13 @@ TV_PATH = "/lumibox-tv/"
 HOSTS = {"127.0.0.1", "localhost"}
 CLOSE_PATH = "/__lumibox/close"
 MOVIE_PATH = "/__lumibox/movie"
+PLAY_PATH = "/__lumibox/play"
 MOVIE_REQUEST = DATA / "lampa-movie"
+SESSION_ENV = DATA / "lampa-desktop-env.json"
+PLAYER_KEYS = DATA / "lampa-mpv-keys.conf"
+DISPLAY_KEYS = ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY")
+PLAYER_LOCK = threading.Lock()
+player_process = None
 
 
 def desktop_url(url):
@@ -55,6 +63,53 @@ def queue_movie(movie_id):
     if type(movie_id) is not int or not 1 <= movie_id < 10**12:
         raise ValueError("Некорректный номер фильма.")
     atomic_write(MOVIE_REQUEST, str(movie_id).encode("ascii"))
+
+
+def register_desktop():
+    values = {key: os.environ[key] for key in DISPLAY_KEYS if os.environ.get(key)}
+    if values:
+        atomic_write(SESSION_ENV, json.dumps(values).encode("utf-8"))
+
+
+def torrserver_stream(url):
+    if not isinstance(url, str) or len(url) > 4096 or any(ord(char) < 32 for char in url):
+        return False
+    try:
+        endpoint = urlsplit(url)
+        if (endpoint.scheme != "http" or endpoint.netloc not in {f"{host}:8090" for host in HOSTS}
+                or endpoint.fragment):
+            return False
+    except ValueError:
+        return False
+    if re.fullmatch(r"/play/[A-Fa-f0-9]{40}/[0-9]+", endpoint.path):
+        return True
+    query = dict(parse_qsl(endpoint.query, keep_blank_values=True))
+    return ((endpoint.path == "/stream" or endpoint.path.startswith("/stream/"))
+            and bool(query.get("link")) and "play" in query)
+
+
+def play_native(url):
+    global player_process
+    if not shutil.which("mpv"):
+        return False
+    with PLAYER_LOCK:
+        if player_process and player_process.poll() is None:
+            return False
+        environment = os.environ.copy()
+        try:
+            values = json.loads(SESSION_ENV.read_text(encoding="utf-8"))
+            environment.update({key: values[key] for key in DISPLAY_KEYS if isinstance(values.get(key), str)})
+        except (OSError, ValueError, AttributeError):
+            pass
+        if not (environment.get("DISPLAY") or environment.get("WAYLAND_DISPLAY")):
+            return False
+        atomic_write(PLAYER_KEYS, b"ESC quit\nBS quit\n")
+        player_process = subprocess.Popen(
+            ["mpv", "--fs", "--force-window=yes", "--hwdec=auto-safe", "--terminal=no",
+             "--title=LumiBox · MPV", "--input-conf=" + str(PLAYER_KEYS), "--", url],
+            env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        return True
 
 
 def take_movie():
@@ -111,7 +166,7 @@ def adapted_script(path, mtime):
     code = re.sub(rb"(var noout\s*=\s*)(Platform\.is\('browser'\)\s*\|\|\s*Platform\.desktop\(\))",
                   lambda match: match[1] + b"!lumiboxLampaWindow() && (" + match[2] + b")",
                   code, count=1)
-    return code + b"""
+    return code + br"""
 
 function lumiboxLampaWindow() {
   if (window.__lumiBoxLampa === true) return true;
@@ -130,6 +185,38 @@ function lumiboxLampaExit() {
 }
 
 if (lumiboxLampaWindow()) {
+  const enableNativePlayback = () => {
+    const player = window.Lampa && Lampa.Player;
+    if (!player || typeof player.play !== 'function') return false;
+    const originalPlay = player.play;
+    let launching = false;
+    player.play = function (item) {
+      let url;
+      try { url = new URL(item && item.url); } catch (_) {}
+      if (!url || url.protocol !== 'http:' || url.port !== '8090' ||
+          !['localhost', '127.0.0.1'].includes(url.hostname) ||
+          !(url.pathname === '/stream' || url.pathname.startsWith('/stream/') ||
+            url.pathname.startsWith('/play/'))) {
+        return originalPlay.apply(this, arguments);
+      }
+      if (launching) return;
+      launching = true;
+      const owner = this;
+      const args = arguments;
+      fetch('/__lumibox/play', {
+        method: 'POST', headers: {'X-LumiBox-Lampa': '1', 'Content-Type': 'application/json'},
+        body: JSON.stringify({url: url.href})
+      }).then(response => {
+        if (!response.ok) originalPlay.apply(owner, args);
+      }, () => { originalPlay.apply(owner, args); }).finally(() => { launching = false; });
+    };
+    return true;
+  };
+  if (!enableNativePlayback()) {
+    const watchPlayer = window.setInterval(() => {
+      if (enableNativePlayback()) window.clearInterval(watchPlayer);
+    }, 250);
+  }
   let readingMovie = false;
   const openRequestedMovie = async () => {
     if (readingMovie || document.hidden || !window.appready || !window.Lampa) return;
@@ -207,7 +294,7 @@ class Handler(SimpleHTTPRequestHandler):
             super().log_request(code, size)
 
     def do_POST(self):
-        if self.path != CLOSE_PATH:
+        if self.path not in (CLOSE_PATH, PLAY_PATH):
             self.send_error(404)
             return
         host = self.headers.get("Host", "")
@@ -215,6 +302,24 @@ class Handler(SimpleHTTPRequestHandler):
                 or self.headers.get("Origin") != f"http://{host}"
                 or self.headers.get("X-LumiBox-Lampa") != "1"):
             self.send_error(403)
+            return
+        if self.path == PLAY_PATH:
+            try:
+                size = int(self.headers.get("Content-Length", 0))
+                if (self.headers.get("Sec-Fetch-Site") != "same-origin"
+                        or self.headers.get_content_type() != "application/json" or not 1 <= size <= 4608):
+                    self.send_error(403)
+                    return
+                url = json.loads(self.rfile.read(size)).get("url")
+                if not torrserver_stream(url):
+                    self.send_error(400)
+                    return
+                launched = play_native(url)
+            except (ValueError, AttributeError, OSError, subprocess.SubprocessError):
+                launched = False
+            self.send_response(204 if launched else 503)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
             return
         try:
             closed = close_active()
