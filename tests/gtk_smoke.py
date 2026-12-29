@@ -38,7 +38,10 @@ with patch("wireguard.profiles", return_value=profiles), patch("remote.interface
     with patch("updater.status", return_value=None):
         launcher.refresh()
         assert not launcher.update_badge.get_visible()
-    assert "smoke" in launcher.wg_status.get_text()
+    assert launcher.wg_status.get_text() == "WireGuard"
+    assert "smoke" in launcher.wg_status.get_parent().get_tooltip_text()
+    assert launcher.clock.get_parent() == launcher.clock.get_parent().get_parent().get_center_widget()
+    assert launcher.hdrezka.get_child().get_children()[0].get_pixbuf().get_has_alpha()
     launcher.shelf.set_catalog({"cinema": [Movie(i+1, f"Фильм {i+1}", "") for i in range(8)]}, "")
     assert len(launcher.shelf.cards) == 6
     assert launcher.shelf.navigate(launcher.shelf.cards[-1], "Right", launcher.buttons)
@@ -46,7 +49,7 @@ with patch("wireguard.profiles", return_value=profiles), patch("remote.interface
     assert len(launcher.shelf.cards) == 2
     for open_dialog in (launcher.wireguard_dialog, launcher.remote_dialog, launcher.update_dialog,
                         launcher.vpn_dialog, launcher.options, launcher.app_updates_dialog,
-                        launcher.cinema_dialog, launcher.diagnostics_dialog):
+                        launcher.cinema_dialog, launcher.diagnostics_dialog, launcher.power_settings, launcher.power):
         GLib.timeout_add(100, close_dialog)
         open_dialog()
     GLib.idle_add(launcher.destroy)

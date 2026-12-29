@@ -10,8 +10,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 from core import CONFIG, DATA, SERVICES, VERSION, service_command
 import updater
 import mihomo
@@ -176,6 +178,46 @@ def proxy_config(filename):
     mihomo.ensure_selector(raw)
     write_proxy_config(raw, state / "config.yaml")
     activate("mihomo")
+
+
+def proxy_subscription(url):
+    """Provision a managed provider without printing its private URL."""
+    try:
+        address = urlsplit(url)
+        valid = address.scheme == "https" and address.hostname and not address.username and not address.password
+    except ValueError:
+        valid = False
+    if not valid or any(char.isspace() for char in url) or len(url) > 2048:
+        raise ValueError("Введите HTTPS-ссылку на подписку Mihomo.")
+    state = DATA / "mihomo"
+    state.mkdir(parents=True, exist_ok=True)
+    config = state / "config.yaml"
+    raw = normalize_proxy({
+        "mode": "rule", "log-level": "warning",
+        "profile": {"store-selected": True},
+        "proxy-providers": {"Subscription": {"type": "http", "url": url, "interval": 86400,
+                                             "header": {"User-Agent": ["mihomo"]}}},
+    })
+    mihomo.ensure_selector(raw)
+    write_proxy_config(raw, config)
+    try:
+        activate("mihomo")
+        for _ in range(24):
+            try:
+                listing = mihomo.selectors()
+                count = len(set(listing.get("VPN", ("", []))[1]) - {"DIRECT"})
+                if count:
+                    return count
+            except RuntimeError:
+                pass
+            time.sleep(0.5)
+        raise RuntimeError("Mihomo не получил серверы. Проверьте ссылку и доступность подписки.")
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        backup = config.with_suffix(".previous")
+        if backup.exists():
+            backup.replace(config)
+            activate("mihomo")
+        raise
 
 
 def prepare_vpn():

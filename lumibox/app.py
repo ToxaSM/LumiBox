@@ -6,6 +6,7 @@ import threading
 from datetime import datetime
 import os
 from pathlib import Path
+from math import hypot
 import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, Gdk, GdkPixbuf, GLib, Pango
@@ -14,10 +15,12 @@ import cursor
 import desktop
 import cinema
 from cinema_view import Shelf
+import components
 import diagnostics
 import lampa
 import logos
 import mihomo
+import power_policy
 import remote
 import updater
 import wireguard
@@ -37,9 +40,19 @@ button.small { color: white; background-image: none; background-color: #25334b; 
 button.small:focus { border: 2px solid #78f3cf; }
 button.header-tool { color: white; background-image: none; background-color: #25334b; border: 2px solid #2b3b53; border-radius: 8px; padding: 5px 8px; }
 button.header-tool:focus, button.header-tool:hover { border-color: #78f3cf; background-color: #284354; }
-dialog button { color: #ffffff; background-image: none; background-color: #25334b; }
-dialog button:hover, dialog button:focus { color: #ffffff; background-color: #284354; border-color: #78f3cf; }
-dialog button:disabled { color: #a6b6cc; background-color: #202c41; }
+dialog button, messagedialog button, filechooser button { color: #ffffff; background-image: none; background-color: #25334b; border: 2px solid #637790; text-shadow: none; box-shadow: none; }
+dialog button:hover, dialog button:focus, messagedialog button:hover, messagedialog button:focus, filechooser button:hover, filechooser button:focus { color: #ffffff; background-color: #284354; border-color: #78f3cf; }
+dialog button:disabled { color: #b7c7da; background-color: #202c41; }
+dialog checkbutton check { background: #182337; border: 1px solid #a6b6cc; color: #101622; }
+dialog checkbutton check:checked { background: #78f3cf; }
+dialog checkbutton:focus check { border-color: #78f3cf; }
+dialog entry { border: 1px solid #637790; }
+dialog entry:focus { border-color: #78f3cf; }
+dialog entry placeholder { color: #b7c7da; }
+popover, popover contents, menu, menuitem, tooltip, tooltip label { background: #182337; color: #eef4fa; }
+menuitem:hover, menuitem:focus { background: #284354; }
+filechooser treeview, filechooser sidebar, filechooser list, filechooser row { background: #182337; color: #eef4fa; }
+filechooser treeview:selected, filechooser row:selected { background: #284354; color: #ffffff; }
 button.tile.compact { padding: 4px; border-radius: 12px; }
 .shortcut-title { font-size: 19px; font-weight: 700; }
 .shortcut-mark { border-radius: 6px; min-width: 29px; min-height: 20px; padding: 2px; color: white; font-weight: 800; font-size: 12px; }
@@ -98,12 +111,12 @@ class Launcher(Gtk.Window):
         self.update_badge.connect("clicked", lambda _: self.update_dialog())
         version_row.pack_start(self.update_badge, False, False, 0)
         brand.pack_start(version_row, False, False, 0)
-        header.pack_start(brand, True, True, 0)
+        header.pack_start(brand, False, False, 0)
         self.clock = self.label("", "clock")
         self.date = self.label("", "sub")
         time_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, valign=Gtk.Align.CENTER)
         for label in (self.clock, self.date):
-            label.set_xalign(1)
+            label.set_xalign(0.5)
             time_box.pack_start(label, False, False, 0)
         controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         shortcuts = Gtk.Box(spacing=4)
@@ -129,7 +142,7 @@ class Launcher(Gtk.Window):
         self.vpn_button.set_halign(Gtk.Align.END)
         controls.pack_start(self.vpn_button, False, False, 0)
         header.pack_end(controls, False, False, 0)
-        header.pack_end(time_box, False, False, 0)
+        header.set_center_widget(time_box)
         root.pack_start(header, False, False, 0)
         self.indicators = {}
         status = Gtk.Box(spacing=18)
@@ -147,10 +160,10 @@ class Launcher(Gtk.Window):
             text.set_max_width_chars(32)
             item.pack_start(icon, False, False, 0)
             item.pack_start(text, True, True, 0)
-            status.pack_start(item, key == "wireguard", False, 0)
+            status.pack_start(item, False, False, 0)
             self.indicators[key] = (icon, text)
         self.wg_status = self.indicators["wireguard"][1]
-        self.indicator("wireguard", False, "WireGuard · проверка…")
+        self.indicator("wireguard", False, "WireGuard", "Проверка…")
         root.pack_start(status, False, False, 0)
         grid = Gtk.Grid(column_homogeneous=True, row_homogeneous=True, column_spacing=10, row_spacing=8)
         root.pack_start(grid, True, True, 0)
@@ -206,6 +219,8 @@ class Launcher(Gtk.Window):
         GLib.timeout_add_seconds(5, self.refresh)
         self.restore_remote()
         GLib.timeout_add_seconds(20, self.restore_remote)
+        self.restore_display_policy()
+        GLib.timeout_add_seconds(8, self.restore_display_policy)
         self.refresh_cinema()
         GLib.timeout_add_seconds(3600, self.start_cinema_refresh)
         self.show_all()
@@ -242,7 +257,22 @@ class Launcher(Gtk.Window):
         ))
         loader.write(logos.image_data(brand))
         loader.close()
-        return Gtk.Image.new_from_pixbuf(loader.get_pixbuf())
+        pixbuf = loader.get_pixbuf()
+        if brand == "hdrezka":
+            # Clip the source's white corners while preserving the white lettering.
+            width, height = pixbuf.get_width(), pixbuf.get_height()
+            source = pixbuf.get_pixels()
+            rgba = bytearray()
+            radius = min(width, height) / 2 - 0.55
+            for y in range(height):
+                for x in range(width):
+                    offset = y * pixbuf.get_rowstride() + x * pixbuf.get_n_channels()
+                    distance = hypot(x + 0.5 - width / 2, y + 0.5 - height / 2)
+                    alpha = round(255 * max(0, min(1, radius + 0.5 - distance)))
+                    rgba.extend((*source[offset:offset + 3], alpha))
+            pixbuf = GdkPixbuf.Pixbuf.new_from_bytes(
+                GLib.Bytes.new(bytes(rgba)), GdkPixbuf.Colorspace.RGB, True, 8, width, height, width * 4)
+        return Gtk.Image.new_from_pixbuf(pixbuf)
 
     def open_hdrezka(self):
         if self.settings["hdrezka_url"]:
@@ -469,7 +499,7 @@ class Launcher(Gtk.Window):
             state = "подключение…"
         else:
             state = "отключён"
-        self.indicator("wireguard", bool(active), "WireGuard · " + state)
+        self.indicator("wireguard", bool(active), "WireGuard", state)
         if self.wg_dialog_widgets:
             self.wg_dialog_widgets()
 
@@ -827,6 +857,7 @@ class Launcher(Gtk.Window):
         self.small(area, "Запустить Mihomo", lambda: self.action("mihomo", "start"))
         self.small(area, "Остановить Mihomo", lambda: self.action("mihomo", "stop"))
         self.small(area, "Импорт конфигурации YAML", self.import_proxy)
+        self.small(area, "Подключить подписку Mihomo", self.subscription_dialog)
         area.pack_start(self.label("Kodi, TorrServer и остальные программы не переключаются.\nДля нового режима откройте новое окно браузера.", "sub"), False, False, 0)
         d.show_all(); d.run(); d.destroy()
     def import_proxy(self):
@@ -836,6 +867,42 @@ class Launcher(Gtk.Window):
             filename = d.get_filename(); d.destroy()
             self.terminal("mihomo-import", "LumiBox · Импорт Mihomo", "proxy-config", filename)
         else: d.destroy()
+
+    def subscription_dialog(self):
+        d, area = self.dialog("Подписка Mihomo")
+        entry = Gtk.Entry(visibility=False, input_purpose=Gtk.InputPurpose.PASSWORD)
+        entry.set_placeholder_text("HTTPS-ссылка на подписку")
+        area.pack_start(entry, False, False, 0)
+        status = self.label("Импорт заменит текущую конфигурацию Mihomo.", "sub")
+        status.set_line_wrap(True)
+        area.pack_start(status, False, False, 0)
+
+        def finish(count, error):
+            if d.get_visible():
+                entry.set_sensitive(True)
+                submit.set_sensitive(True)
+                status.set_text(error or f"Серверов в группе VPN: {count}")
+            self.refresh()
+
+        def start():
+            url = entry.get_text().strip()
+            entry.set_text("")
+            entry.set_sensitive(False)
+            submit.set_sensitive(False)
+            status.set_text("Загружаю список серверов…")
+
+            def work():
+                try:
+                    GLib.idle_add(finish, components.proxy_subscription(url), "")
+                except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                    GLib.idle_add(finish, 0, str(exc))
+
+            threading.Thread(target=work, daemon=True).start()
+
+        submit = self.small(area, "Импортировать подписку", start)
+        d.show_all()
+        d.run()
+        d.destroy()
     def options(self, focus_url=None):
         d, content = self.dialog("Настройки LumiBox " + VERSION)
         d.set_default_size(690, 540)
@@ -888,6 +955,7 @@ class Launcher(Gtk.Window):
             self.apply_low_power()
         lite.connect("toggled", mode_changed)
         area.pack_start(lite, False, False, 0)
+        self.small(area, "Сон и дисплей", self.power_settings)
         self.small(area, "Обновление LumiBox", lambda: (d.response(Gtk.ResponseType.CLOSE),
                                                        GLib.idle_add(self.update_dialog)))
         self.small(area, "RustDesk (если установлен)", lambda: self.native("rustdesk", ["rustdesk"], ("rustdesk",)))
@@ -1063,13 +1131,64 @@ class Launcher(Gtk.Window):
             self.destroy()
     def power(self):
         d, area = self.dialog("Питание")
+        def minimize():
+            d.response(Gtk.ResponseType.APPLY)
+
+        self.small(area, "Свернуть LumiBox", minimize)
         def confirm(verb, label):
             q = Gtk.MessageDialog(transient_for=d, modal=True, buttons=Gtk.ButtonsType.YES_NO, text=label + "?")
             result = q.run(); q.destroy()
             if result == Gtk.ResponseType.YES: self.run(["systemctl", verb])
         for verb, label in (("suspend", "Перейти в сон"), ("reboot", "Перезагрузить"), ("poweroff", "Выключить")):
             self.small(area, label, lambda v=verb,l=label: confirm(v,l))
-        d.show_all(); d.run(); d.destroy()
+        d.show_all()
+        result = d.run()
+        d.destroy()
+        if result == Gtk.ResponseType.APPLY:
+            self.iconify()
+
+    def power_settings(self):
+        d, area = self.dialog("Сон и дисплей")
+        status = self.label("", "sub")
+        status.set_line_wrap(True)
+        switches = {}
+        for key, label in (("sleep", "Запретить автоматический сон"),
+                           ("display", "Оставлять дисплей включённым")):
+            switch = Gtk.CheckButton(label=label)
+            if key == "sleep":
+                switch.set_tooltip_text("Если выключить запрет, Xfce будет усыплять приставку через 30 минут простоя.")
+            switches[key] = switch
+            area.pack_start(switch, False, False, 0)
+        try:
+            for key, switch in switches.items():
+                switch.set_active(power_policy.disabled(key))
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            status.set_text(str(exc))
+            for switch in switches.values():
+                switch.set_sensitive(False)
+
+        def apply(button, key):
+            try:
+                power_policy.set_disabled(key, button.get_active())
+                status.set_text("Настройки Xfce применены.")
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                status.set_text(str(exc))
+                button.set_sensitive(False)
+
+        for key, switch in switches.items():
+            switch.connect("toggled", apply, key)
+        area.pack_start(status, False, False, 0)
+        d.show_all()
+        d.run()
+        d.destroy()
+
+    @staticmethod
+    def restore_display_policy():
+        try:
+            power_policy.restore_display()
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(f"LumiBox: {exc}", flush=True)
+        return GLib.SOURCE_REMOVE
 
 def main():
     import fcntl

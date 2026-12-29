@@ -21,7 +21,8 @@ MAX_ASSET = 4 * 1024 * 1024
 MAX_PAYLOAD = 2 * 1024 * 1024
 REQUIRED = {"app.py", "components.py", "core.py", "updater.py", "remote.py",
             "remote.html", "wireguard.py", "lampa.py", "mihomo.py", "cursor.py",
-            "app_updates.py", "logos.py", "logo_assets.py", "cinema.py", "cinema_view.py", "diagnostics.py"}
+            "app_updates.py", "logos.py", "logo_assets.py", "cinema.py", "cinema_view.py", "diagnostics.py",
+            "power_policy.py"}
 TOKEN_NAME = "github-release-token"
 STATUS_NAME = "update-status.json"
 DISABLED_NAME = "auto-update.disabled"
@@ -83,7 +84,8 @@ class ReleaseRedirect(HTTPRedirectHandler):
 
 
 def fetch(path, token, accept, limit):
-    request = Request("https://api.github.com" + path, headers={
+    host = "https://github.com" if "/releases/download/" in path else "https://api.github.com"
+    request = Request(host + path, headers={
         "User-Agent": "LumiBox/" + VERSION,
         "Accept": accept,
         "X-GitHub-Api-Version": "2022-11-28",
@@ -95,7 +97,7 @@ def fetch(path, token, accept, limit):
             data = response.read(limit + 1)
     except HTTPError as exc:
         if exc.code in (401, 403, 404):
-            raise RuntimeError(f"GitHub вернул HTTP {exc.code}. Проверьте релиз и токен Contents: Read-only.") from None
+            raise RuntimeError(f"GitHub вернул HTTP {exc.code}. Проверьте доступность релиза. Для приватного репозитория потребуется токен Contents: Read-only.") from None
         raise RuntimeError(f"Ошибка GitHub HTTP {exc.code}.") from None
     except (URLError, OSError):
         raise RuntimeError("Не удалось скачать релиз GitHub. Проверьте подключение.") from None
@@ -224,10 +226,6 @@ def update(apply=False, automatic=False):
     if automatic and (CONFIG / DISABLED_NAME).exists():
         return
     token = read_token()
-    if not token and repo.lower() == DEFAULTS["release_repo"].lower():
-        if automatic:
-            return
-        raise RuntimeError("В настройках обновления сохраните токен для приватного репозитория GitHub.")
     if token and repo.lower() != DEFAULTS["release_repo"].lower():
         raise ValueError("Токен выпусков LumiBox разрешён только для " + DEFAULTS["release_repo"] + ".")
     path = f"/repos/{repo}/releases"
@@ -252,7 +250,8 @@ def update(apply=False, automatic=False):
     save_status(repo, release_version)
     if not apply:
         return
-    data = fetch(f"{path}/assets/{asset['id']}", token, "application/octet-stream", MAX_ASSET)
+    asset_path = f"{path}/assets/{asset['id']}" if token else f"/{repo}/releases/download/{tag}/{asset['name']}"
+    data = fetch(asset_path, token, "application/octet-stream", MAX_ASSET)
     if len(data) != asset["size"] or "sha256:" + hashlib.sha256(data).hexdigest() != digest:
         raise ValueError("Размер или SHA-256 архива не совпадает с данными GitHub.")
     if install_payload(unpack(data, release_version), release_version, only_newer=True):

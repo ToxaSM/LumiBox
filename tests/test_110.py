@@ -354,7 +354,29 @@ class UpdaterTests(unittest.TestCase):
                 self.assertIsNone(updater.status())
             token.return_value = ""
             updater.update(apply=True, automatic=True)
-            self.assertEqual(fetch.call_count, 1)
+            self.assertEqual(fetch.call_count, 2)
+            self.assertEqual(fetch.call_args.args[1], "")
+
+    def test_public_update_downloads_without_token(self):
+        data = b"example payload"
+        manifest = {"tag_name": "v1.2.0", "assets": [{
+            "id": 5, "name": updater.archive_name("1.2.0"), "size": len(data),
+            "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
+        }]}
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(updater, "CONFIG", Path(directory)),
+            patch.object(updater, "load_settings", return_value=core.DEFAULTS),
+            patch.object(updater, "installed_version", return_value=core.VERSION),
+            patch.object(updater, "read_token", return_value=""),
+            patch.object(updater, "fetch", side_effect=[json.dumps(manifest), data]) as fetch,
+            patch.object(updater, "unpack", return_value={}),
+            patch.object(updater, "install_payload") as install,
+        ):
+            updater.update(apply=True, automatic=True)
+            self.assertEqual(fetch.call_args.args[:2], (
+                f"/ToxaSM/LumiBox/releases/download/v1.2.0/{updater.archive_name('1.2.0')}", ""))
+            install.assert_called_once_with({}, "1.2.0", only_newer=True)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "uses Linux symlinks and flock")
     def test_activation_is_atomic_and_ignores_downgrade(self):
