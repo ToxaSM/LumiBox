@@ -12,7 +12,7 @@ import subprocess
 import threading
 from urllib.parse import parse_qsl, urlencode, urlsplit
 import desktop
-from core import DATA, VERSION
+from core import DATA, VERSION, load_settings
 from cinema import atomic_write
 
 
@@ -88,6 +88,16 @@ def torrserver_stream(url):
             and bool(query.get("link")) and "play" in query)
 
 
+def player_command(url, low_power):
+    args = ["mpv", "--fs", "--force-window=yes", "--hwdec=auto-safe", "--terminal=no",
+            "--title=LumiBox · MPV", "--input-conf=" + str(PLAYER_KEYS)]
+    if low_power:
+        args += ["--profile=fast", "--gpu-api=opengl", "--vo=gpu,x11",
+                 "--scale=bilinear", "--dscale=bilinear", "--cscale=bilinear",
+                 "--deband=no", "--interpolation=no", "--hwdec-codecs=h264,mpeg2video,vc1"]
+    return [*args, "--", url]
+
+
 def play_native(url):
     global player_process
     if not shutil.which("mpv"):
@@ -105,8 +115,7 @@ def play_native(url):
             return False
         atomic_write(PLAYER_KEYS, b"ESC quit\nBS quit\n")
         player_process = subprocess.Popen(
-            ["mpv", "--fs", "--force-window=yes", "--hwdec=auto-safe", "--terminal=no",
-             "--title=LumiBox · MPV", "--input-conf=" + str(PLAYER_KEYS), "--", url],
+            player_command(url, load_settings()["low_power"]),
             env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         return True

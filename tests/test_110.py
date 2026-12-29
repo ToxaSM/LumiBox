@@ -135,6 +135,16 @@ class DesktopFeaturesTests(unittest.TestCase):
         ):
             self.assertFalse(lampa.torrserver_stream(invalid))
 
+    def test_native_player_uses_lighter_video_output_in_low_power_mode(self):
+        stream = "http://127.0.0.1:8090/stream?link=abcd&index=1&play"
+        fast = lampa.player_command(stream, True)
+        regular = lampa.player_command(stream, False)
+        self.assertIn("--gpu-api=opengl", fast)
+        self.assertIn("--scale=bilinear", fast)
+        self.assertIn("--hwdec-codecs=h264,mpeg2video,vc1", fast)
+        self.assertNotIn("--profile=fast", regular)
+        self.assertEqual(fast[-2:], ["--", stream])
+
     def test_movie_handoff_only_serves_the_in_app_request_once(self):
         from threading import Thread
 
