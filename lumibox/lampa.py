@@ -200,6 +200,10 @@ if (lumiboxLampaWindow()) {
         return originalPlay.apply(this, arguments);
       }
       if (launching) return;
+      if (url.searchParams.has('preload')) {
+        url.searchParams.delete('preload');
+        url.searchParams.set('play', '');
+      }
       launching = true;
       const owner = this;
       const args = arguments;
